@@ -1,0 +1,25 @@
+# Secretos y configuración local (NUNCA subir a GitHub)
+.env
+.env.*
+!.env.example
+**/.env
+
+# Estado local y bases de datos
+discord_state.json
+discord_state.json.*
+*.db
+*.sqlite
+*.sqlite3
+
+# Entornos virtuales y caché de Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Respaldos y temporales
+*.bak
+*.bak_*
+*.save
+*.log
+*.tmp
