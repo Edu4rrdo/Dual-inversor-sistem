@@ -23,3 +23,14 @@ __pycache__/
 *.save
 *.log
 *.tmp
+
+# Electron y Android build artifacts
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/android/.gradle/
+apps/android/app/build/
+apps/android/.idea/
+*.keystore
+*.jks
+*.apk
+*.exe

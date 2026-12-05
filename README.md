@@ -25,10 +25,25 @@ Toda la configuración sensible (credenciales de inversores, PostgreSQL, sesión
 ## Estructura del Proyecto
 
 - `solar_sync.py`: Servicio principal de recolección, backfill, watchdog y notificaciones a Discord.
-- `web/`: Aplicación web privada en FastAPI (`app.py`, `Dockerfile`, `requirements.txt`, `static/`).
+- `web/`: Aplicación web privada en FastAPI con soporte PWA instalable (`app.py`, `Dockerfile`, `requirements.txt`, `static/`).
+- `apps/desktop/`: Aplicación de escritorio para Windows (Electron + auto-actualizador `electron-updater`).
+- `apps/android/`: Aplicación nativa para Android (Kotlin + WebView + auto-actualizador de APK).
+- `.github/workflows/release.yml`: Compilación automática en la nube de `.exe` y `.apk` hacia GitHub Releases.
 - `docker-compose.yml`: Contenedores de PostgreSQL 16 y `solar_web` (enlazado a `127.0.0.1:3000` detrás de Caddy HTTPS).
 - `sacar_growatt.py` / `sacar_sn.py`: Scripts auxiliares para descubrir dispositivos y números de serie usando `.env`.
 - `.env.example`: Plantilla de variables de entorno requeridas.
+
+## Apps de Escritorio (Windows) y Celular (Android)
+
+1. Ve a la pestaña **[Releases](https://github.com/Edu4rrdo/Dual-inversor-sistem/releases)** de este repositorio y descarga:
+   - **Windows:** `Monitor-Solar-Setup-X.Y.Z.exe`
+   - **Android:** `Monitor-Solar-vX.Y.Z.apk`
+2. Para publicar una nueva versión de las apps automáticamente con GitHub Actions:
+   ```bash
+   git tag v1.0.1
+   git push origin v1.0.1
+   ```
+   Tanto la app de Windows como la de Android detectarán la nueva versión al abrirse y ofrecerán actualizarse automáticamente. Los cambios en la web se reflejan al instante sin reinstalar las apps.
 
 ## Instalación y Uso
 

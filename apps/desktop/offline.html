@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sin conexión | Monitor Solar Familiar</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b1120;
+      color: #f1f5f9;
+      font-family: 'Segoe UI', Roboto, sans-serif;
+      padding: 1.5rem;
+    }
+    .box {
+      max-width: 420px;
+      background: #15213a;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 16px;
+      padding: 2rem;
+      text-align: center;
+    }
+    .icon { font-size: 2.5rem; margin-bottom: 0.75rem; }
+    h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
+    p { color: #94a3b8; font-size: 0.92rem; margin: 0 0 1.4rem; }
+    button {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b1120;
+      border: none;
+      border-radius: 10px;
+      padding: 0.7rem 1.3rem;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon">📡</div>
+    <h1>No se pudo conectar con el Monitor Solar</h1>
+    <p>Verifica tu conexión a internet e intenta recargar la aplicación.</p>
+    <button onclick="window.location.href='https://dualinversor.duckdns.org'">Reintentar conexión</button>
+  </div>
+</body>
+</html>

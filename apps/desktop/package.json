@@ -1,0 +1,53 @@
+{
+  "name": "monitor-solar-familiar",
+  "version": "1.0.0",
+  "description": "Aplicación de escritorio para el Monitor Solar Familiar (Growatt + Solis)",
+  "main": "main.js",
+  "author": "Edu4rrdo",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "org.duckdns.dualinversor.desktop",
+    "productName": "Monitor Solar Familiar",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "offline.html",
+      "assets/**/*",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Edu4rrdo",
+        "repo": "Dual-inversor-sistem"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Monitor-Solar-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Monitor Solar Familiar"
+    }
+  }
+}

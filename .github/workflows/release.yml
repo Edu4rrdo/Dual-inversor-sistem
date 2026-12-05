@@ -1,0 +1,160 @@
+name: Release Apps (Windows + Android)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión a publicar (ej. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Calcular versión
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart('v')
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart('v')
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependencias y compilar EXE (Electron)
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version='${{ steps.ver.outputs.version }}'; fs.writeFileSync('package.json', JSON.stringify(p, null, 2));"
+          npm install
+          npx electron-builder --win nsis --publish never
+
+      - name: Subir instalador Windows y latest.yml
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            apps/desktop/dist/Monitor-Solar-Setup-*.exe
+            apps/desktop/dist/*.blockmap
+            apps/desktop/dist/latest.yml
+
+  build-android:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Calcular versión y versionCode
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME}"
+          fi
+          V="${V#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${V%%-*}"
+          MAJOR=${MAJOR:-1}; MINOR=${MINOR:-0}; PATCH=${PATCH:-0}
+          VCODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "vcode=$VCODE" >> "$GITHUB_OUTPUT"
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Preparar firma APK
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          K_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          K_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+            echo "ANDROID_KEYSTORE_PATH=/tmp/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$K_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=$K_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/release.keystore \
+              -alias monitorsolar \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass SolarRelease2026! \
+              -keypass SolarRelease2026! \
+              -dname "CN=Monitor Solar, OU=Familia, O=DualInversor, L=MX, S=MX, C=MX"
+            echo "ANDROID_KEYSTORE_PATH=/tmp/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASS=SolarRelease2026!" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=monitorsolar" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=SolarRelease2026!" >> "$GITHUB_ENV"
+          fi
+
+      - name: Compilar APK Release
+        working-directory: apps/android
+        run: |
+          gradle assembleRelease \
+            -PappVersionName="${{ steps.ver.outputs.version }}" \
+            -PappVersionCode="${{ steps.ver.outputs.vcode }}" \
+            --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "Monitor-Solar-v${{ steps.ver.outputs.version }}.apk"
+
+      - name: Subir APK Android
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: apps/android/Monitor-Solar-v*.apk
+
+  publish-release:
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar binarios compilados
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publicar Release en GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build-windows.outputs.version }}
+          name: Monitor Solar Familiar v${{ needs.build-windows.outputs.version }}
+          generate_release_notes: false
+          body: |
+            ## Monitor Solar Familiar v${{ needs.build-windows.outputs.version }}
+
+            Descarga el instalador para tu dispositivo:
+
+            - **Windows (Escritorio):** `Monitor-Solar-Setup-${{ needs.build-windows.outputs.version }}.exe` (incluye auto-actualización automática desde GitHub Releases).
+            - **Android (Celular / Tablet):** `Monitor-Solar-v${{ needs.build-windows.outputs.version }}.apk` (incluye aviso automático cuando haya nuevas versiones).
+            - **iPhone / Navegador:** Abre el panel web y selecciona *"Agregar a pantalla de inicio"* (PWA).
+          files: release-assets/*
