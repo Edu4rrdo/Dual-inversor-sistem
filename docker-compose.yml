@@ -12,20 +12,24 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
-  grafana:
-    image: grafana/grafana:latest
-    container_name: solar_grafana
+  web:
+    build: ./web
+    container_name: solar_web
     restart: always
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3000:8000"
     environment:
-      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
-      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - WEB_SECRET_KEY=${WEB_SECRET_KEY}
+      - WEB_ADMIN_USER=${WEB_ADMIN_USER}
+      - WEB_ADMIN_PASS=${WEB_ADMIN_PASS}
+      - WEB_TARIFA_MXN_KWH=${WEB_TARIFA_MXN_KWH:-3.50}
     depends_on:
       - postgres
-    volumes:
-      - grafanadata:/var/lib/grafana
 
 volumes:
   pgdata:
-  grafanadata:

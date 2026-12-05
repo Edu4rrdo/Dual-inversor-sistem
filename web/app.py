@@ -1,0 +1,930 @@
+import base64
+import csv
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import time
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Optional
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+# ==========================================
+# CONFIGURACIÓN DESDE VARIABLES DE ENTORNO
+# ==========================================
+DB_HOST = os.getenv("DB_HOST", "postgres")
+DB_PORT = int(os.getenv("DB_PORT", "5432"))
+DB_NAME = os.getenv("POSTGRES_DB", "solar_db")
+DB_USER = os.getenv("POSTGRES_USER", "solar_user")
+DB_PASS = os.getenv("POSTGRES_PASSWORD", "")
+
+WEB_SECRET_KEY = os.getenv("WEB_SECRET_KEY", "").strip()
+if not WEB_SECRET_KEY:
+    raise RuntimeError("WEB_SECRET_KEY es obligatorio en las variables de entorno.")
+
+WEB_ADMIN_USER = os.getenv("WEB_ADMIN_USER", "admin").strip().lower()
+WEB_ADMIN_PASS = os.getenv("WEB_ADMIN_PASS", "").strip()
+DEFAULT_TARIFA_MXN = os.getenv("WEB_TARIFA_MXN_KWH", "3.50").strip()
+
+SESSION_COOKIE_NAME = "solar_session"
+SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 días
+PBKDF2_ITERATIONS = 310_000
+CO2_KG_PER_KWH = 0.438  # Factor de emisión promedio red eléctrica México
+
+# Rate limit anti-fuerza bruta en memoria: {ip: [timestamps_de_fallos]}
+LOGIN_FAILURES: Dict[str, List[float]] = {}
+MAX_LOGIN_ATTEMPTS = 8
+LOGIN_WINDOW_SECONDS = 600  # 10 minutos
+
+USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
+
+app = FastAPI(title="Sistema Solar Dual", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+# ==========================================
+# SEGURIDAD: HEADERS, HASHING Y SESIONES
+# ==========================================
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return response
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        algo, iters_str, salt_b64, hash_b64 = stored_hash.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        iters = int(iters_str)
+        salt = base64.b64decode(salt_b64.encode())
+        expected = base64.b64decode(hash_b64.encode())
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters)
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
+def create_session_token(user_id: int, username: str) -> str:
+    payload = {
+        "uid": user_id,
+        "u": username,
+        "exp": int(time.time()) + SESSION_TTL_SECONDS,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii")
+    sig = hmac.new(WEB_SECRET_KEY.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def decode_session_token(token: str) -> Optional[dict]:
+    if not token or "." not in token:
+        return None
+    try:
+        b64, sig = token.split(".", 1)
+        expected_sig = hmac.new(
+            WEB_SECRET_KEY.encode("utf-8"), b64.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return None
+        payload = json.loads(base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8"))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def get_client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    return request.client.host if request.client else "unknown"
+
+
+def check_rate_limit(ip: str):
+    now = time.time()
+    recent = [ts for ts in LOGIN_FAILURES.get(ip, []) if now - ts < LOGIN_WINDOW_SECONDS]
+    LOGIN_FAILURES[ip] = recent
+    if len(recent) >= MAX_LOGIN_ATTEMPTS:
+        wait_min = max(1, int((LOGIN_WINDOW_SECONDS - (now - recent[0])) / 60) + 1)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Demasiados intentos fallidos. Espera {wait_min} minutos e intenta de nuevo.",
+        )
+
+
+def record_login_failure(ip: str):
+    now = time.time()
+    recent = [ts for ts in LOGIN_FAILURES.get(ip, []) if now - ts < LOGIN_WINDOW_SECONDS]
+    recent.append(now)
+    LOGIN_FAILURES[ip] = recent
+
+
+def clear_login_failures(ip: str):
+    LOGIN_FAILURES.pop(ip, None)
+
+
+# ==========================================
+# BASE DE DATOS POSTGRESQL
+# ==========================================
+@contextmanager
+def get_db():
+    conn = psycopg2.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        database=DB_NAME,
+        user=DB_USER,
+        password=DB_PASS,
+        connect_timeout=10,
+        options="-c statement_timeout=15000",
+    )
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def init_db():
+    for intento in range(1, 11):
+        try:
+            with get_db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS web_usuarios (
+                            id SERIAL PRIMARY KEY,
+                            username VARCHAR(64) UNIQUE NOT NULL,
+                            nombre VARCHAR(100) NOT NULL,
+                            password_hash TEXT NOT NULL,
+                            role VARCHAR(16) NOT NULL DEFAULT 'familiar',
+                            activo BOOLEAN NOT NULL DEFAULT TRUE,
+                            creado_en TIMESTAMP NOT NULL DEFAULT NOW(),
+                            ultimo_acceso TIMESTAMP
+                        );
+                        """
+                    )
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS web_config (
+                            clave VARCHAR(64) PRIMARY KEY,
+                            valor TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_mediciones_timestamp ON mediciones (timestamp);"
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO web_config (clave, valor)
+                        VALUES ('tarifa_mxn_kwh', %s)
+                        ON CONFLICT (clave) DO NOTHING;
+                        """,
+                        (DEFAULT_TARIFA_MXN,),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO web_config (clave, valor)
+                        VALUES ('meta_diaria_kwh', '25.0')
+                        ON CONFLICT (clave) DO NOTHING;
+                        """
+                    )
+                    cur.execute("SELECT COUNT(*) FROM web_usuarios WHERE role = 'admin' AND activo = TRUE;")
+                    admin_count = cur.fetchone()[0]
+                    if admin_count == 0 and WEB_ADMIN_PASS:
+                        cur.execute(
+                            """
+                            INSERT INTO web_usuarios (username, nombre, password_hash, role, activo)
+                            VALUES (%s, 'Administrador', %s, 'admin', TRUE)
+                            ON CONFLICT (username) DO NOTHING;
+                            """,
+                            (WEB_ADMIN_USER, hash_password(WEB_ADMIN_PASS)),
+                        )
+                conn.commit()
+            print("-> [Web] Base de datos inicializada correctamente.")
+            return
+        except Exception as e:
+            print(f"[Web DB Init] Intento {intento}/10 esperando PostgreSQL: {e}")
+            time.sleep(2)
+    raise RuntimeError("No se pudo conectar a PostgreSQL al iniciar solar_web.")
+
+
+@app.on_event("startup")
+def on_startup():
+    init_db()
+
+
+def get_config_map(cur) -> Dict[str, str]:
+    cur.execute("SELECT clave, valor FROM web_config;")
+    return {row["clave"]: row["valor"] for row in cur.fetchall()}
+
+
+# ==========================================
+# DEPENDENCIAS DE AUTENTICACIÓN
+# ==========================================
+def get_current_user(request: Request) -> dict:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    payload = decode_session_token(token) if token else None
+    if not payload:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión no iniciada o expirada.")
+
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, username, nombre, role, activo FROM web_usuarios WHERE id = %s;",
+                (payload["uid"],),
+            )
+            user = cur.fetchone()
+    if not user or not user["activo"]:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario inactivo o no encontrado.")
+    return dict(user)
+
+
+def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo el administrador puede hacer esto.")
+    return user
+
+
+# ==========================================
+# MODELOS PYDANTIC
+# ==========================================
+class LoginPayload(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ChangeOwnPasswordPayload(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class CreateUserPayload(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    nombre: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: str = Field("familiar", pattern="^(admin|familiar)$")
+
+
+class ResetPasswordPayload(BaseModel):
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class SettingsPayload(BaseModel):
+    tarifa_mxn_kwh: float = Field(..., gt=0, le=100)
+    meta_diaria_kwh: float = Field(..., gt=0, le=500)
+
+
+# ==========================================
+# RUTAS DE AUTENTICACIÓN
+# ==========================================
+@app.post("/api/login")
+def api_login(body: LoginPayload, request: Request, response: Response):
+    ip = get_client_ip(request)
+    check_rate_limit(ip)
+
+    username = body.username.strip().lower()
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, username, nombre, password_hash, role, activo FROM web_usuarios WHERE username = %s;",
+                (username,),
+            )
+            user = cur.fetchone()
+
+            if not user or not user["activo"] or not verify_password(body.password, user["password_hash"]):
+                record_login_failure(ip)
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Usuario o contraseña incorrectos.",
+                )
+
+            cur.execute("UPDATE web_usuarios SET ultimo_acceso = NOW() WHERE id = %s;", (user["id"],))
+        conn.commit()
+
+    clear_login_failures(ip)
+    token = create_session_token(user["id"], user["username"])
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return {
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "nombre": user["nombre"],
+            "role": user["role"],
+        }
+    }
+
+
+@app.post("/api/logout")
+def api_logout(response: Response):
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def api_me(user: dict = Depends(get_current_user)):
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cfg = get_config_map(cur)
+    return {
+        "user": user,
+        "config": {
+            "tarifa_mxn_kwh": float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN)),
+            "meta_diaria_kwh": float(cfg.get("meta_diaria_kwh", "25.0")),
+        },
+    }
+
+
+@app.post("/api/me/password")
+def api_change_own_password(body: ChangeOwnPasswordPayload, user: dict = Depends(get_current_user)):
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT password_hash FROM web_usuarios WHERE id = %s;", (user["id"],))
+            row = cur.fetchone()
+            if not row or not verify_password(body.current_password, row["password_hash"]):
+                raise HTTPException(status_code=400, detail="La contraseña actual no es correcta.")
+            cur.execute(
+                "UPDATE web_usuarios SET password_hash = %s WHERE id = %s;",
+                (hash_password(body.new_password), user["id"]),
+            )
+        conn.commit()
+    return {"ok": True}
+
+
+# ==========================================
+# GESTIÓN DE FAMILIARES Y AJUSTES (SOLO ADMIN)
+# ==========================================
+@app.get("/api/users")
+def api_list_users(_: dict = Depends(require_admin)):
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, username, nombre, role, activo,
+                       TO_CHAR(creado_en - interval '6 hours', 'YYYY-MM-DD HH24:MI') AS creado_en,
+                       TO_CHAR(ultimo_acceso - interval '6 hours', 'YYYY-MM-DD HH24:MI') AS ultimo_acceso
+                FROM web_usuarios
+                ORDER BY role ASC, id ASC;
+                """
+            )
+            users = cur.fetchall()
+    return {"users": users}
+
+
+@app.post("/api/users")
+def api_create_user(body: CreateUserPayload, _: dict = Depends(require_admin)):
+    username = body.username.strip().lower()
+    if not USERNAME_RE.match(username):
+        raise HTTPException(
+            status_code=400,
+            detail="El usuario solo puede contener letras minúsculas, números, '.', '_' o '-' (3 a 32 caracteres).",
+        )
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id FROM web_usuarios WHERE username = %s;", (username,))
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail="Ese nombre de usuario ya existe.")
+            cur.execute(
+                """
+                INSERT INTO web_usuarios (username, nombre, password_hash, role, activo)
+                VALUES (%s, %s, %s, %s, TRUE)
+                RETURNING id, username, nombre, role, activo;
+                """,
+                (username, body.nombre.strip(), hash_password(body.password), body.role),
+            )
+            created = dict(cur.fetchone())
+        conn.commit()
+    return {"user": created}
+
+
+@app.put("/api/users/{user_id}/password")
+def api_reset_user_password(user_id: int, body: ResetPasswordPayload, _: dict = Depends(require_admin)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE web_usuarios SET password_hash = %s WHERE id = %s;",
+                (hash_password(body.new_password), user_id),
+            )
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+        conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/users/{user_id}")
+def api_delete_user(user_id: int, admin: dict = Depends(require_admin)):
+    if user_id == admin["id"]:
+        raise HTTPException(status_code=400, detail="No puedes eliminar tu propia cuenta de administrador.")
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM web_usuarios WHERE id = %s;", (user_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+        conn.commit()
+    return {"ok": True}
+
+
+@app.put("/api/settings")
+def api_update_settings(body: SettingsPayload, _: dict = Depends(require_admin)):
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO web_config (clave, valor) VALUES ('tarifa_mxn_kwh', %s)
+                ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
+                """,
+                (f"{body.tarifa_mxn_kwh:.2f}",),
+            )
+            cur.execute(
+                """
+                INSERT INTO web_config (clave, valor) VALUES ('meta_diaria_kwh', %s)
+                ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
+                """,
+                (f"{body.meta_diaria_kwh:.1f}",),
+            )
+        conn.commit()
+    return {
+        "ok": True,
+        "tarifa_mxn_kwh": round(body.tarifa_mxn_kwh, 2),
+        "meta_diaria_kwh": round(body.meta_diaria_kwh, 1),
+    }
+
+
+# ==========================================
+# UTILIDADES DE FECHAS (ALINEACIÓN UTC-6)
+# ==========================================
+def resolve_date_range(start_str: Optional[str], end_str: Optional[str]):
+    hoy_local = (datetime.utcnow() - timedelta(hours=6)).date()
+    try:
+        end_d = date.fromisoformat(end_str) if end_str else hoy_local
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha 'end' inválida (usa YYYY-MM-DD).")
+    try:
+        start_d = date.fromisoformat(start_str) if start_str else end_d
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha 'start' inválida (usa YYYY-MM-DD).")
+    if start_d > end_d:
+        start_d, end_d = end_d, start_d
+    utc_start = datetime(start_d.year, start_d.month, start_d.day) + timedelta(hours=6)
+    utc_end = datetime(end_d.year, end_d.month, end_d.day) + timedelta(days=1, hours=6)
+    return start_d, end_d, utc_start, utc_end, hoy_local
+
+
+# ==========================================
+# RUTAS DE TELEMETRÍA SOLAR (PROTEGIDAS)
+# ==========================================
+@app.get("/api/solar/dashboard")
+def api_solar_dashboard(
+    start: Optional[str] = Query(None),
+    end: Optional[str] = Query(None),
+    _: dict = Depends(get_current_user),
+):
+    start_d, end_d, utc_start, utc_end, hoy_local = resolve_date_range(start, end)
+    dias_rango = (end_d - start_d).days + 1
+
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cfg = get_config_map(cur)
+            tarifa = float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN))
+            meta_diaria = float(cfg.get("meta_diaria_kwh", "25.0"))
+
+            cur.execute(
+                """
+                SELECT
+                    timestamp,
+                    TO_CHAR(timestamp - interval '6 hours', 'YYYY-MM-DD HH24:MI:SS') AS local_ts,
+                    EXTRACT(EPOCH FROM (NOW() AT TIME ZONE 'UTC' - timestamp)) AS segundos_atras,
+                    growatt_w, growatt_kwh, solis_w, solis_kwh, total_w, total_kwh_hoy
+                FROM mediciones
+                ORDER BY timestamp DESC
+                LIMIT 1;
+                """
+            )
+            latest = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT
+                    MIN(DATE(timestamp - interval '6 hours')) AS primer_dia,
+                    MAX(DATE(timestamp - interval '6 hours')) AS ultimo_dia,
+                    COUNT(*) AS total_registros
+                FROM mediciones;
+                """
+            )
+            bounds = cur.fetchone()
+
+            hoy_utc_ini = datetime(hoy_local.year, hoy_local.month, hoy_local.day) + timedelta(hours=6)
+            hoy_utc_fin = hoy_utc_ini + timedelta(days=1)
+            ayer_utc_ini = hoy_utc_ini - timedelta(days=1)
+
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(MAX(total_kwh_hoy), 0) AS total_kwh,
+                    COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
+                    COALESCE(MAX(solis_kwh), 0) AS solis_kwh,
+                    COALESCE(MAX(total_w), 0) AS pico_w,
+                    MIN(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS inicio_sol,
+                    MAX(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS fin_sol,
+                    COUNT(*) AS muestras
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s;
+                """,
+                (hoy_utc_ini, hoy_utc_fin),
+            )
+            hoy_stats = cur.fetchone()
+
+            cur.execute(
+                """
+                SELECT COALESCE(MAX(total_kwh_hoy), 0) AS ayer_kwh
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s;
+                """,
+                (ayer_utc_ini, hoy_utc_ini),
+            )
+            ayer_kwh = float(cur.fetchone()["ayer_kwh"] or 0.0)
+
+            cur.execute(
+                """
+                SELECT
+                    DATE(timestamp - interval '6 hours') AS dia,
+                    COALESCE(MAX(total_kwh_hoy), 0) AS total_kwh,
+                    COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
+                    COALESCE(MAX(solis_kwh), 0) AS solis_kwh,
+                    COALESCE(MAX(total_w), 0) AS pico_w,
+                    COALESCE(MAX(growatt_w), 0) AS pico_growatt_w,
+                    COALESCE(MAX(solis_w), 0) AS pico_solis_w,
+                    MIN(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS inicio_sol,
+                    MAX(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS fin_sol,
+                    COUNT(*) AS muestras
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s
+                GROUP BY DATE(timestamp - interval '6 hours')
+                ORDER BY dia ASC;
+                """,
+                (utc_start, utc_end),
+            )
+            daily_rows = cur.fetchall()
+
+            rango_total_kwh = round(sum(float(r["total_kwh"]) for r in daily_rows), 2)
+            rango_growatt_kwh = round(sum(float(r["growatt_kwh"]) for r in daily_rows), 2)
+            rango_solis_kwh = round(sum(float(r["solis_kwh"]) for r in daily_rows), 2)
+            dias_con_datos = len(daily_rows)
+            promedio_diario_kwh = round(rango_total_kwh / dias_con_datos, 2) if dias_con_datos else 0.0
+
+            mejor_dia = None
+            if daily_rows:
+                best = max(daily_rows, key=lambda r: float(r["total_kwh"]))
+                mejor_dia = {
+                    "dia": best["dia"].isoformat(),
+                    "total_kwh": round(float(best["total_kwh"]), 2),
+                }
+
+            cur.execute(
+                """
+                SELECT
+                    total_w, growatt_w, solis_w,
+                    TO_CHAR(timestamp - interval '6 hours', 'YYYY-MM-DD HH24:MI') AS momento
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s AND total_w > 0
+                ORDER BY total_w DESC, timestamp ASC
+                LIMIT 1;
+                """,
+                (utc_start, utc_end),
+            )
+            peak_row = cur.fetchone()
+
+            monthly_map: Dict[str, dict] = {}
+            for r in daily_rows:
+                mes_key = r["dia"].strftime("%Y-%m")
+                if mes_key not in monthly_map:
+                    monthly_map[mes_key] = {
+                        "mes": mes_key,
+                        "total_kwh": 0.0,
+                        "growatt_kwh": 0.0,
+                        "solis_kwh": 0.0,
+                        "dias": 0,
+                    }
+                monthly_map[mes_key]["total_kwh"] += float(r["total_kwh"])
+                monthly_map[mes_key]["growatt_kwh"] += float(r["growatt_kwh"])
+                monthly_map[mes_key]["solis_kwh"] += float(r["solis_kwh"])
+                monthly_map[mes_key]["dias"] += 1
+            monthly_list = [
+                {
+                    "mes": m["mes"],
+                    "total_kwh": round(m["total_kwh"], 2),
+                    "growatt_kwh": round(m["growatt_kwh"], 2),
+                    "solis_kwh": round(m["solis_kwh"], 2),
+                    "dias": m["dias"],
+                    "ahorro_mxn": round(m["total_kwh"] * tarifa, 2),
+                }
+                for m in sorted(monthly_map.values(), key=lambda x: x["mes"])
+            ]
+
+            if dias_rango <= 3:
+                cur.execute(
+                    """
+                    SELECT
+                        TO_CHAR(timestamp - interval '6 hours', %s) AS label,
+                        ROUND(total_w::numeric, 1) AS total_w,
+                        ROUND(growatt_w::numeric, 1) AS growatt_w,
+                        ROUND(solis_w::numeric, 1) AS solis_w
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    ORDER BY timestamp ASC;
+                    """,
+                    ("HH24:MI" if dias_rango == 1 else "MM-DD HH24:MI", utc_start, utc_end),
+                )
+            elif dias_rango <= 14:
+                cur.execute(
+                    """
+                    SELECT
+                        TO_CHAR(DATE_TRUNC('hour', timestamp - interval '6 hours'), 'MM-DD HH24:00') AS label,
+                        ROUND(AVG(total_w)::numeric, 1) AS total_w,
+                        ROUND(AVG(growatt_w)::numeric, 1) AS growatt_w,
+                        ROUND(AVG(solis_w)::numeric, 1) AS solis_w
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    GROUP BY DATE_TRUNC('hour', timestamp - interval '6 hours')
+                    ORDER BY DATE_TRUNC('hour', timestamp - interval '6 hours') ASC;
+                    """,
+                    (utc_start, utc_end),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT
+                        TO_CHAR(DATE(timestamp - interval '6 hours'), 'YYYY-MM-DD') AS label,
+                        ROUND(MAX(total_w)::numeric, 1) AS total_w,
+                        ROUND(MAX(growatt_w)::numeric, 1) AS growatt_w,
+                        ROUND(MAX(solis_w)::numeric, 1) AS solis_w
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    GROUP BY DATE(timestamp - interval '6 hours')
+                    ORDER BY DATE(timestamp - interval '6 hours') ASC;
+                    """,
+                    (utc_start, utc_end),
+                )
+            power_rows = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(daily_max), 0) AS all_time_kwh
+                FROM (
+                    SELECT MAX(total_kwh_hoy) AS daily_max
+                    FROM mediciones
+                    GROUP BY DATE(timestamp - interval '6 hours')
+                ) t_all;
+                """
+            )
+            all_time_kwh = round(float(cur.fetchone()["all_time_kwh"] or 0.0), 2)
+
+    live_data = None
+    if latest:
+        seg_atras = int(latest["segundos_atras"] or 0)
+        hora_local_ahora = (datetime.utcnow() - timedelta(hours=6)).hour
+        if seg_atras > 900:
+            estado_sistema = "sin_datos"
+        elif float(latest["total_w"]) > 0:
+            estado_sistema = "generando"
+        elif hora_local_ahora < 7 or hora_local_ahora >= 19:
+            estado_sistema = "nocturno"
+        else:
+            estado_sistema = "espera"
+
+        live_data = {
+            "timestamp_local": latest["local_ts"],
+            "segundos_atras": max(0, seg_atras),
+            "estado": estado_sistema,
+            "total_w": round(float(latest["total_w"]), 1),
+            "growatt_w": round(float(latest["growatt_w"]), 1),
+            "solis_w": round(float(latest["solis_w"]), 1),
+            "hoy_total_kwh": round(float(hoy_stats["total_kwh"]), 2),
+            "hoy_growatt_kwh": round(float(hoy_stats["growatt_kwh"]), 2),
+            "hoy_solis_kwh": round(float(hoy_stats["solis_kwh"]), 2),
+            "hoy_pico_w": round(float(hoy_stats["pico_w"]), 1),
+            "hoy_inicio_sol": hoy_stats["inicio_sol"],
+            "hoy_fin_sol": hoy_stats["fin_sol"],
+            "hoy_muestras": int(hoy_stats["muestras"]),
+            "hoy_ahorro_mxn": round(float(hoy_stats["total_kwh"]) * tarifa, 2),
+            "ayer_total_kwh": round(ayer_kwh, 2),
+        }
+
+    daily_list = [
+        {
+            "dia": r["dia"].isoformat(),
+            "total_kwh": round(float(r["total_kwh"]), 2),
+            "growatt_kwh": round(float(r["growatt_kwh"]), 2),
+            "solis_kwh": round(float(r["solis_kwh"]), 2),
+            "pico_w": round(float(r["pico_w"]), 1),
+            "pico_growatt_w": round(float(r["pico_growatt_w"]), 1),
+            "pico_solis_w": round(float(r["pico_solis_w"]), 1),
+            "inicio_sol": r["inicio_sol"] or "—",
+            "fin_sol": r["fin_sol"] or "—",
+            "muestras": int(r["muestras"]),
+            "ahorro_mxn": round(float(r["total_kwh"]) * tarifa, 2),
+        }
+        for r in daily_rows
+    ]
+
+    power_series = {
+        "granularity": "5min" if dias_rango <= 3 else ("hourly_avg" if dias_rango <= 14 else "daily_peak"),
+        "labels": [r["label"] for r in power_rows],
+        "total_w": [float(r["total_w"]) for r in power_rows],
+        "growatt_w": [float(r["growatt_w"]) for r in power_rows],
+        "solis_w": [float(r["solis_w"]) for r in power_rows],
+    }
+
+    return {
+        "range": {
+            "start": start_d.isoformat(),
+            "end": end_d.isoformat(),
+            "days": dias_rango,
+            "today_local": hoy_local.isoformat(),
+            "min_date": bounds["primer_dia"].isoformat() if bounds and bounds["primer_dia"] else hoy_local.isoformat(),
+            "max_date": bounds["ultimo_dia"].isoformat() if bounds and bounds["ultimo_dia"] else hoy_local.isoformat(),
+            "total_db_rows": int(bounds["total_registros"]) if bounds else 0,
+        },
+        "config": {
+            "tarifa_mxn_kwh": tarifa,
+            "meta_diaria_kwh": meta_diaria,
+        },
+        "live": live_data,
+        "summary": {
+            "total_kwh": rango_total_kwh,
+            "growatt_kwh": rango_growatt_kwh,
+            "solis_kwh": rango_solis_kwh,
+            "growatt_pct": round((rango_growatt_kwh / rango_total_kwh) * 100, 1) if rango_total_kwh > 0 else 0.0,
+            "solis_pct": round((rango_solis_kwh / rango_total_kwh) * 100, 1) if rango_total_kwh > 0 else 0.0,
+            "promedio_diario_kwh": promedio_diario_kwh,
+            "ahorro_mxn": round(rango_total_kwh * tarifa, 2),
+            "co2_evitado_kg": round(rango_total_kwh * CO2_KG_PER_KWH, 1),
+            "all_time_kwh": all_time_kwh,
+            "all_time_ahorro_mxn": round(all_time_kwh * tarifa, 2),
+            "mejor_dia": mejor_dia,
+            "pico_rango": {
+                "total_w": round(float(peak_row["total_w"]), 1),
+                "growatt_w": round(float(peak_row["growatt_w"]), 1),
+                "solis_w": round(float(peak_row["solis_w"]), 1),
+                "momento": peak_row["momento"],
+            }
+            if peak_row
+            else None,
+        },
+        "power_series": power_series,
+        "daily": daily_list,
+        "monthly": monthly_list,
+    }
+
+
+@app.get("/api/solar/export")
+def api_export_csv(
+    mode: str = Query("daily", pattern="^(daily|raw)$"),
+    start: Optional[str] = Query(None),
+    end: Optional[str] = Query(None),
+    _: dict = Depends(get_current_user),
+):
+    start_d, end_d, utc_start, utc_end, _ = resolve_date_range(start, end)
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+
+    with get_db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cfg = get_config_map(cur)
+            tarifa = float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN))
+
+            if mode == "daily":
+                writer.writerow(
+                    [
+                        "Fecha (UTC-6)",
+                        "Total Generado (kWh)",
+                        "Growatt (kWh)",
+                        "Solis (kWh)",
+                        "Pico Combinado (W)",
+                        "Inicio Solar",
+                        "Fin Solar",
+                        "Ahorro Estimado (MXN)",
+                        "Lecturas",
+                    ]
+                )
+                cur.execute(
+                    """
+                    SELECT
+                        DATE(timestamp - interval '6 hours') AS dia,
+                        COALESCE(MAX(total_kwh_hoy), 0) AS total_kwh,
+                        COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
+                        COALESCE(MAX(solis_kwh), 0) AS solis_kwh,
+                        COALESCE(MAX(total_w), 0) AS pico_w,
+                        MIN(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS inicio_sol,
+                        MAX(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS fin_sol,
+                        COUNT(*) AS muestras
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    GROUP BY DATE(timestamp - interval '6 hours')
+                    ORDER BY dia ASC;
+                    """,
+                    (utc_start, utc_end),
+                )
+                for r in cur.fetchall():
+                    tk = float(r["total_kwh"])
+                    writer.writerow(
+                        [
+                            r["dia"].isoformat(),
+                            f"{tk:.2f}",
+                            f"{float(r['growatt_kwh']):.2f}",
+                            f"{float(r['solis_kwh']):.2f}",
+                            f"{float(r['pico_w']):.1f}",
+                            r["inicio_sol"] or "",
+                            r["fin_sol"] or "",
+                            f"{tk * tarifa:.2f}",
+                            r["muestras"],
+                        ]
+                    )
+                filename = f"solar_resumen_diario_{start_d}_{end_d}.csv"
+            else:
+                writer.writerow(
+                    [
+                        "Fecha y Hora (UTC-6)",
+                        "Growatt (W)",
+                        "Growatt Hoy (kWh)",
+                        "Solis (W)",
+                        "Solis Hoy (kWh)",
+                        "Total Combinado (W)",
+                        "Total Hoy (kWh)",
+                    ]
+                )
+                cur.execute(
+                    """
+                    SELECT
+                        TO_CHAR(timestamp - interval '6 hours', 'YYYY-MM-DD HH24:MI:SS') AS hora_local,
+                        growatt_w, growatt_kwh, solis_w, solis_kwh, total_w, total_kwh_hoy
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    ORDER BY timestamp ASC;
+                    """,
+                    (utc_start, utc_end),
+                )
+                for r in cur.fetchall():
+                    writer.writerow(
+                        [
+                            r["hora_local"],
+                            f"{float(r['growatt_w']):.2f}",
+                            f"{float(r['growatt_kwh']):.2f}",
+                            f"{float(r['solis_w']):.2f}",
+                            f"{float(r['solis_kwh']):.2f}",
+                            f"{float(r['total_w']):.2f}",
+                            f"{float(r['total_kwh_hoy']):.2f}",
+                        ]
+                    )
+                filename = f"solar_lecturas_5min_{start_d}_{end_d}.csv"
+
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ==========================================
+# FRONTEND ESTÁTICO
+# ==========================================
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
