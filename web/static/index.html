@@ -3,426 +3,530 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Monitor Solar Familiar | Growatt + Solis</title>
+  <meta name="theme-color" content="#ffffff" />
+  <title>Monitor Solar Familiar</title>
   <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#0b1120" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="icon" type="image/png" href="/static/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <!-- PANTALLA DE LOGIN -->
+
+  <!-- ==================== LOGIN VIEW ==================== -->
   <section id="login-view" class="login-shell">
     <div class="login-card">
       <div class="login-brand">
-        <div class="brand-icon">☀️</div>
+        <div class="login-logo">☀️</div>
         <div>
-          <h1>Monitor Solar Familiar</h1>
-          <p>Planta Dual · Growatt + Solis</p>
+          <h1>Monitor Solar</h1>
+          <p>Acceso privado familiar · Boca del Río</p>
         </div>
       </div>
 
-      <form id="login-form" class="form-stack" autocomplete="on">
-        <div class="field">
+      <div id="login-error" class="alert alert-error hidden"></div>
+
+      <form id="login-form" autocomplete="on">
+        <div class="form-group">
           <label for="login-username">Usuario</label>
-          <input id="login-username" name="username" type="text" placeholder="ej. admin o familiar" required autocomplete="username" />
+          <input id="login-username" name="username" class="input" type="text" placeholder="Tu usuario" autocomplete="username" required />
         </div>
 
-        <div class="field">
+        <div class="form-group">
           <label for="login-password">Contraseña</label>
           <div class="password-wrap">
-            <input id="login-password" name="password" type="password" placeholder="••••••••" required autocomplete="current-password" />
-            <button type="button" id="toggle-login-pass" class="btn-icon" aria-label="Mostrar u ocultar contraseña">👁️</button>
+            <input id="login-password" name="password" class="input" type="password" placeholder="••••••••" autocomplete="current-password" required />
+            <button id="toggle-password" type="button" class="password-toggle" aria-label="Mostrar u ocultar contraseña">👁️</button>
           </div>
         </div>
 
-        <div id="login-error" class="alert-error hidden"></div>
-
-        <button type="submit" id="login-submit" class="btn btn-primary btn-full">Iniciar Sesión</button>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">Entrar al Monitor</button>
       </form>
-
-      <p class="login-note">Acceso privado exclusivo para integrantes de la familia.</p>
     </div>
   </section>
 
-  <!-- APLICACIÓN PRINCIPAL -->
-  <div id="app-view" class="app-shell hidden">
-    <!-- BARRA SUPERIOR -->
+  <!-- ==================== APP VIEW ==================== -->
+  <div id="app-view" class="hidden">
     <header class="topbar">
-      <div class="topbar-left">
-        <div class="brand-mini">
-          <span class="sun-dot">☀️</span>
-          <div>
-            <strong>Monitor Solar Dual</strong>
-            <span class="sub-brand">Growatt TL-X + Solis</span>
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <div class="brand">
+            <div class="brand-mark">☀️</div>
+            <span class="brand-title">Monitor Solar</span>
+          </div>
+
+          <div id="live-badge" class="status-pill">
+            <span class="status-dot"></span>
+            <span id="live-badge-text">Conectando...</span>
+          </div>
+
+          <div id="weather-pill" class="weather-pill hidden" title="Clima actual en Boca del Río">
+            <span id="weather-emoji">🌤️</span>
+            <span id="weather-temp" class="num">--°C</span>
+            <span id="weather-desc">Boca del Río</span>
           </div>
         </div>
-        <div id="live-pill" class="status-pill status-neutral">
-          <span class="pulse-dot"></span>
-          <span id="live-pill-text">Cargando...</span>
-        </div>
-        <div id="weather-pill" class="weather-pill hidden" title="">
-          <span id="weather-pill-text">—</span>
-        </div>
-        <span id="last-update-text" class="last-update">Última lectura: —</span>
-      </div>
 
-      <div class="topbar-right">
-        <label class="autorefresh-toggle" title="Actualizar automáticamente cada 60 segundos">
-          <input type="checkbox" id="auto-refresh-chk" checked />
-          <span>Auto 60s</span>
-        </label>
-        <button type="button" id="btn-refresh" class="btn btn-ghost btn-sm">🔄 Actualizar</button>
-        <span id="user-badge" class="user-badge">—</span>
-        <button type="button" id="btn-logout" class="btn btn-danger-outline btn-sm">Salir</button>
+        <nav class="nav-tabs" aria-label="Secciones">
+          <button class="nav-tab active" data-tab="panel">Panel Solar</button>
+          <button class="nav-tab" data-tab="historial">Historial y CSV</button>
+          <button class="nav-tab" data-tab="admin">Familia y Ajustes</button>
+        </nav>
+
+        <div class="topbar-right">
+          <button id="btn-refresh" class="btn btn-outline btn-sm" type="button">↻ Actualizar</button>
+          <label class="auto-pill" title="Actualizar automáticamente cada 60 segundos">
+            <input id="auto-refresh-toggle" type="checkbox" checked />
+            <span>Auto 60s</span>
+          </label>
+          <div class="user-pill">
+            <span id="user-avatar" class="user-avatar">U</span>
+            <span id="user-name" class="user-name">Usuario</span>
+            <span id="user-role-badge" class="role-tag"></span>
+          </div>
+          <button id="btn-logout" class="btn btn-outline btn-sm" type="button">Salir</button>
+        </div>
       </div>
     </header>
 
-    <!-- NAVEGACIÓN DE PESTAÑAS -->
-    <nav class="nav-tabs" aria-label="Secciones principales">
-      <button type="button" class="tab-btn active" data-tab="panel">📊 Panel Solar</button>
-      <button type="button" class="tab-btn" data-tab="historial">📅 Historial y CSV</button>
-      <button type="button" class="tab-btn" data-tab="familia">👥 Familia y Ajustes</button>
-    </nav>
+    <main class="main-container">
+      <!-- Filter Bar (Panel & Historial) -->
+      <div id="date-toolbar" class="filter-bar">
+        <div class="preset-group">
+          <button class="preset-btn active" data-range="today" type="button">Hoy</button>
+          <button class="preset-btn" data-range="yesterday" type="button">Ayer</button>
+          <button class="preset-btn" data-range="7d" type="button">7 días</button>
+          <button class="preset-btn" data-range="30d" type="button">30 días</button>
+          <button class="preset-btn" data-range="month" type="button">Este mes</button>
+          <button class="preset-btn" data-range="all" type="button">Todo</button>
+        </div>
 
-    <!-- BARRA DE FILTRO DE FECHAS -->
-    <section id="date-bar" class="date-bar">
-      <div class="quick-ranges">
-        <button type="button" class="chip-btn active" data-preset="today">Hoy</button>
-        <button type="button" class="chip-btn" data-preset="yesterday">Ayer</button>
-        <button type="button" class="chip-btn" data-preset="7d">7 días</button>
-        <button type="button" class="chip-btn" data-preset="30d">30 días</button>
-        <button type="button" class="chip-btn" data-preset="month">Este mes</button>
-        <button type="button" class="chip-btn" data-preset="all">Todo</button>
+        <div class="custom-range">
+          <input id="date-start" class="date-input" type="date" aria-label="Fecha inicial" />
+          <span class="sync-note">a</span>
+          <input id="date-end" class="date-input" type="date" aria-label="Fecha final" />
+          <button id="btn-apply-range" class="btn btn-outline btn-sm" type="button">Aplicar</button>
+          <span id="last-update-label" class="sync-note num"></span>
+        </div>
       </div>
-      <form id="custom-range-form" class="custom-range">
-        <label>
-          <span>Desde</span>
-          <input type="date" id="date-start" required />
-        </label>
-        <label>
-          <span>Hasta</span>
-          <input type="date" id="date-end" required />
-        </label>
-        <button type="submit" class="btn btn-primary btn-sm">Aplicar</button>
-      </form>
-    </section>
 
-    <main class="main-content">
-      <!-- PESTAÑA 1: PANEL SOLAR -->
-      <section id="tab-panel" class="tab-pane active">
-        <div class="kpi-grid">
-          <!-- KPI 1: Potencia en Vivo -->
-          <article class="card kpi-card">
-            <div class="kpi-header">
-              <span class="kpi-label">Potencia en Vivo</span>
-              <span class="kpi-tag amber">Tiempo Real</span>
-            </div>
-            <div id="kpi-live-w" class="kpi-value">0 W</div>
-            <div class="capacity-bar-wrap">
-              <div id="capacity-bar" class="capacity-bar" style="width: 0%;"></div>
-            </div>
-            <div class="kpi-breakdown">
-              <span class="dot-g">Growatt: <strong id="kpi-live-g">0 W</strong></span>
-              <span class="dot-s">Solis: <strong id="kpi-live-s">0 W</strong></span>
-            </div>
-          </article>
-
-          <!-- KPI 2: Energía de Hoy -->
-          <article class="card kpi-card">
-            <div class="kpi-header">
-              <span class="kpi-label">Energía de Hoy</span>
-              <span id="kpi-today-vs" class="kpi-tag neutral">—</span>
-            </div>
-            <div id="kpi-today-kwh" class="kpi-value">0.00 kWh</div>
-            <div class="capacity-bar-wrap">
-              <div id="goal-bar" class="capacity-bar goal" style="width: 0%;"></div>
-            </div>
-            <div class="kpi-breakdown">
-              <span>Meta: <strong id="kpi-goal-text">32.0 kWh</strong></span>
-              <span>Hoy: <strong id="kpi-today-mxn">$0.00</strong></span>
-            </div>
-            <div id="kpi-goal-reason" class="kpi-sub">—</div>
-          </article>
-
-          <!-- KPI 3: Total del Periodo -->
-          <article class="card kpi-card">
-            <div class="kpi-header">
-              <span class="kpi-label">Total del Periodo</span>
-              <span id="kpi-range-days" class="kpi-tag blue">1 día</span>
-            </div>
-            <div id="kpi-period-kwh" class="kpi-value">0.00 kWh</div>
-            <div class="kpi-sub">Promedio: <strong id="kpi-avg-kwh">0.00 kWh/día</strong></div>
-            <div class="kpi-breakdown">
-              <span class="dot-g">Growatt: <strong id="kpi-period-g">0.00 kWh</strong></span>
-              <span class="dot-s">Solis: <strong id="kpi-period-s">0.00 kWh</strong></span>
-            </div>
-          </article>
-
-          <!-- KPI 4: Ahorro Estimado -->
-          <article class="card kpi-card">
-            <div class="kpi-header">
-              <span class="kpi-label">Ahorro Estimado</span>
-              <span id="kpi-tarifa-tag" class="kpi-tag green">$3.50/kWh</span>
-            </div>
-            <div id="kpi-ahorro-mxn" class="kpi-value green-text">$0.00</div>
-            <div class="kpi-sub">CO₂ evitado: <strong id="kpi-co2-kg">0 kg</strong></div>
-            <div class="kpi-breakdown">
-              <span>Histórico: <strong id="kpi-alltime-mxn">$0.00</strong></span>
-            </div>
-          </article>
-        </div>
-
-        <!-- GRÁFICA DE POTENCIA (W) -->
-        <article class="card chart-card">
-          <div class="card-head">
-            <div>
-              <h2>Curva de Potencia (Watts)</h2>
-              <p id="power-granularity-note" class="muted">Lecturas cada 5 minutos (UTC-6)</p>
-            </div>
-          </div>
-          <div class="chart-box chart-box-lg">
-            <canvas id="power-chart"></canvas>
-          </div>
-        </article>
-
-        <!-- GRÁFICA DE GENERACIÓN DIARIA / MENSUAL (kWh) -->
-        <article class="card chart-card">
-          <div class="card-head row-between">
-            <div>
-              <h2>Generación de Energía (kWh)</h2>
-              <p class="muted">Aporte acumulado por inversor en el periodo seleccionado</p>
-            </div>
-            <div class="segmented">
-              <button type="button" class="seg-btn active" data-kwh-mode="daily">Diaria</button>
-              <button type="button" class="seg-btn" data-kwh-mode="monthly">Mensual</button>
-            </div>
-          </div>
-          <div class="chart-box chart-box-md">
-            <canvas id="kwh-chart"></canvas>
-          </div>
-        </article>
-
-        <!-- FILA INFERIOR: DONUT + RÉCORDS -->
-        <div class="two-col-grid">
+      <!-- ==================== TAB: PANEL SOLAR ==================== -->
+      <div id="tab-panel">
+        <!-- Hero Visual Grid -->
+        <section class="hero-grid">
+          <!-- Hero Left: Live Power Gauge -->
           <article class="card">
-            <div class="card-head">
-              <h2>Participación por Inversor</h2>
-              <p class="muted">Distribución porcentual del periodo</p>
-            </div>
-            <div class="donut-wrap">
-              <div class="chart-box chart-box-sm">
-                <canvas id="share-chart"></canvas>
+            <div class="hero-top">
+              <div>
+                <div class="card-eyebrow">En tiempo real</div>
+                <h2 class="card-title">Potencia Generada</h2>
               </div>
-              <div class="share-stats">
-                <div class="share-row">
-                  <span class="dot-g">Growatt TL-X</span>
-                  <strong id="share-g-text">0.00 kWh (0%)</strong>
+              <span id="live-time-ago" class="hero-badge">--</span>
+            </div>
+
+            <div class="gauge-box">
+              <svg class="gauge-svg" viewBox="0 0 220 125" aria-hidden="true">
+                <defs>
+                  <linearGradient id="solarArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#f59e0b" />
+                    <stop offset="100%" stop-color="#10b981" />
+                  </linearGradient>
+                </defs>
+                <path class="gauge-track" d="M 25 110 A 85 85 0 0 1 195 110" />
+                <path id="power-arc-fill" class="gauge-fill" d="M 25 110 A 85 85 0 0 1 195 110" stroke-dasharray="267.04" stroke-dashoffset="267.04" />
+              </svg>
+              <div class="gauge-center">
+                <div id="live-total-w" class="gauge-value num">0 W</div>
+                <div id="live-capacity-pct" class="gauge-sub num">0% de 6.6 kW</div>
+              </div>
+            </div>
+
+            <div class="split-block">
+              <div class="split-track">
+                <div id="live-split-g" class="split-seg-g" style="width: 50%"></div>
+                <div id="live-split-s" class="split-seg-s" style="width: 50%"></div>
+              </div>
+              <div class="split-legend">
+                <div class="split-item">
+                  <span class="dot-amber"></span>
+                  <span class="split-name">Growatt</span>
+                  <span id="live-growatt-w" class="split-val num">0 W</span>
                 </div>
-                <div class="share-row">
-                  <span class="dot-s">SolisCloud</span>
-                  <strong id="share-s-text">0.00 kWh (0%)</strong>
+                <div class="split-item">
+                  <span class="dot-sky"></span>
+                  <span class="split-name">Solis</span>
+                  <span id="live-solis-w" class="split-val num">0 W</span>
                 </div>
               </div>
             </div>
           </article>
 
+          <!-- Hero Right: Daily Goal Ring -->
           <article class="card">
-            <div class="card-head">
-              <h2>Récords e Histórico Global</h2>
-              <p class="muted">Estadísticas acumuladas de la planta</p>
+            <div class="hero-top">
+              <div>
+                <div class="card-eyebrow">Progreso del día</div>
+                <h2 class="card-title">Meta Solar de Hoy</h2>
+              </div>
+              <span id="meta-season-badge" class="hero-badge amber">☀️ Temporada</span>
             </div>
-            <div class="records-list">
-              <div class="record-item">
-                <span>🏆 Mejor día del periodo</span>
-                <strong id="rec-best-day">—</strong>
+
+            <div class="goal-layout">
+              <div class="ring-wrap">
+                <svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true">
+                  <circle class="ring-track" cx="60" cy="60" r="46" />
+                  <circle id="goal-ring-fill" class="ring-fill" cx="60" cy="60" r="46" stroke-dasharray="289.03" stroke-dashoffset="289.03" />
+                </svg>
+                <div class="ring-center">
+                  <span id="goal-ring-pct" class="ring-pct num">0%</span>
+                  <span class="ring-pct-label">de meta</span>
+                </div>
               </div>
-              <div class="record-item">
-                <span>⚡ Pico máximo del periodo</span>
-                <strong id="rec-peak-w">—</strong>
+
+              <div class="goal-stats">
+                <div class="goal-kwh-line">
+                  <span id="hoy-total-kwh" class="goal-kwh-big num">0.00 kWh</span>
+                  <span id="meta-target-kwh" class="goal-kwh-target num">de 32 kWh</span>
+                </div>
+                <div id="hoy-ahorro-mxn" class="goal-savings num">$0 MXN hoy</div>
+                <div class="goal-meta-row">
+                  <span id="hoy-solar-window">Sol: --:-- – --:--</span>
+                  <span>Ayer: <strong id="ayer-total-kwh" class="num">0.00 kWh</strong></span>
+                </div>
               </div>
-              <div class="record-item">
-                <span>🌅 Ventana solar de hoy</span>
-                <strong id="rec-window-today">—</strong>
-              </div>
-              <div class="record-item">
-                <span>🔋 Generación histórica total</span>
-                <strong id="rec-alltime-kwh">—</strong>
-              </div>
-              <div class="record-item">
-                <span>🗄️ Base de datos PostgreSQL</span>
-                <strong id="rec-db-rows">—</strong>
-              </div>
+            </div>
+
+            <div class="goal-reason-box">
+              <span id="meta-reason-line">Calculando meta diaria...</span>
             </div>
           </article>
-        </div>
-      </section>
+        </section>
 
-      <!-- PESTAÑA 2: HISTORIAL Y CSV -->
-      <section id="tab-historial" class="tab-pane hidden">
+        <!-- Clean 3-Card Summary Strip -->
+        <section class="kpi-strip">
+          <article class="kpi-card">
+            <div class="kpi-icon amber">⚡</div>
+            <div class="kpi-body">
+              <div class="kpi-label">Producción del Rango</div>
+              <div id="sum-total-kwh" class="kpi-value num">0.00 kWh</div>
+              <div id="sum-daily-avg" class="kpi-sub num">Promedio: 0.00 kWh/día</div>
+            </div>
+          </article>
+
+          <article class="kpi-card">
+            <div class="kpi-icon emerald">💰</div>
+            <div class="kpi-body">
+              <div class="kpi-label">Ahorro Estimado CFE</div>
+              <div id="sum-ahorro-mxn" class="kpi-value num">$0 MXN</div>
+              <div id="sum-tarifa-note" class="kpi-sub num">Tarifa $4.69/kWh</div>
+            </div>
+          </article>
+
+          <article class="kpi-card">
+            <div class="kpi-icon sky">🌿</div>
+            <div class="kpi-body">
+              <div class="kpi-label">CO₂ Evitado</div>
+              <div id="sum-co2-kg" class="kpi-value num">0 kg</div>
+              <div id="sum-all-time-kwh" class="kpi-sub num">Histórico: 0 kWh</div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Main Charts & Visual Breakdown -->
+        <div class="section-stack">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-eyebrow">Comportamiento eléctrico</div>
+                <h2 class="card-title">Curva de Potencia <span id="power-granularity-badge" class="badge-soft slate">5 min</span></h2>
+              </div>
+              <div class="chart-legend-inline">
+                <span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
+                <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
+                <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>
+              </div>
+            </div>
+            <div class="chart-box chart-box-lg">
+              <canvas id="chart-power"></canvas>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-eyebrow">Acumulado</div>
+                <h2 class="card-title">Energía Producida</h2>
+                <p id="energy-subtitle" class="card-subtitle">Distribución por día (kWh)</p>
+              </div>
+              <div class="seg-switch" role="group" aria-label="Modo de energía">
+                <button id="energy-mode-daily" class="seg-btn active" type="button">Por día</button>
+                <button id="energy-mode-monthly" class="seg-btn" type="button">Por mes</button>
+              </div>
+            </div>
+            <div class="chart-box">
+              <canvas id="chart-energy"></canvas>
+            </div>
+          </article>
+
+          <section class="bottom-grid">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-eyebrow">Contribución</div>
+                  <h2 class="card-title">Reparto por Inversor</h2>
+                </div>
+              </div>
+              <div class="share-layout">
+                <div class="donut-box">
+                  <canvas id="chart-share"></canvas>
+                  <div class="donut-center">
+                    <span id="share-center-kwh" class="donut-center-val num">0 kWh</span>
+                    <span class="donut-center-lbl">Total</span>
+                  </div>
+                </div>
+                <div class="share-bars">
+                  <div>
+                    <div class="share-row-head">
+                      <span><strong>Growatt</strong> <span id="share-g-pct" class="num">(0%)</span></span>
+                      <strong id="share-g-kwh" class="num">0 kWh</strong>
+                    </div>
+                    <div class="share-track">
+                      <div id="share-bar-g" class="share-fill-g" style="width: 0%"></div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div class="share-row-head">
+                      <span><strong>Solis</strong> <span id="share-s-pct" class="num">(0%)</span></span>
+                      <strong id="share-s-kwh" class="num">0 kWh</strong>
+                    </div>
+                    <div class="share-track">
+                      <div id="share-bar-s" class="share-fill-s" style="width: 0%"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-eyebrow">Resumen destacado</div>
+                  <h2 class="card-title">Récords y Datos Clave</h2>
+                </div>
+              </div>
+              <div class="records-mosaic">
+                <div class="record-tile amber">
+                  <div class="record-tile-label">Mejor Día del Rango</div>
+                  <div id="rec-best-day-kwh" class="record-tile-val num">-- kWh</div>
+                  <div id="rec-best-day-date" class="record-tile-sub">Sin datos</div>
+                </div>
+
+                <div class="record-tile sky">
+                  <div class="record-tile-label">Pico Máximo del Rango</div>
+                  <div id="rec-peak-w" class="record-tile-val num">-- W</div>
+                  <div id="rec-peak-detail" class="record-tile-sub">--</div>
+                </div>
+
+                <div class="record-tile emerald">
+                  <div class="record-tile-label">Pico Solar de Hoy</div>
+                  <div id="rec-today-peak-w" class="record-tile-val num">-- W</div>
+                  <div id="rec-today-muestras" class="record-tile-sub">0 lecturas hoy</div>
+                </div>
+
+                <div class="record-tile">
+                  <div class="record-tile-label">Base de Datos</div>
+                  <div id="rec-db-rows" class="record-tile-val num">0</div>
+                  <div id="rec-db-range" class="record-tile-sub">Registros almacenados</div>
+                </div>
+              </div>
+            </article>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== TAB: HISTORIAL Y CSV ==================== -->
+      <div id="tab-historial" class="hidden">
         <article class="card">
-          <div class="card-head row-between wrap-gap">
+          <div class="card-header">
             <div>
-              <h2>Historial Diario del Periodo</h2>
-              <p class="muted">Exporta tus datos a Excel (CSV UTF-8) según el rango de fechas activo</p>
+              <div class="card-eyebrow">Registro histórico</div>
+              <h2 class="card-title">Historial Diario y Descarga CSV</h2>
+              <p class="card-subtitle">Desglose completo de energía, picos y ahorro estimado en el periodo seleccionado.</p>
             </div>
-            <div class="export-actions">
-              <a id="btn-export-daily" href="/api/solar/export?mode=daily" class="btn btn-primary btn-sm">⬇️ CSV Diario (Excel)</a>
-              <a id="btn-export-raw" href="/api/solar/export?mode=raw" class="btn btn-ghost btn-sm">⬇️ CSV Detallado (5 min)</a>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <a id="btn-export-daily" class="btn btn-outline btn-sm" href="#">⬇ CSV Diario</a>
+              <a id="btn-export-raw" class="btn btn-primary btn-sm" href="#">⬇ CSV Lecturas 5 min</a>
             </div>
           </div>
 
           <div class="table-wrap">
-            <table class="data-table">
+            <table id="daily-table" class="data-table">
               <thead>
                 <tr>
-                  <th>Fecha</th>
-                  <th>Total (kWh)</th>
-                  <th>Growatt (kWh)</th>
-                  <th>Solis (kWh)</th>
-                  <th>Pico (W)</th>
-                  <th>Ventana Solar</th>
-                  <th>Ahorro (MXN)</th>
-                  <th>Lecturas</th>
+                  <th>Día</th>
+                  <th class="right">Total kWh</th>
+                  <th class="right">Growatt</th>
+                  <th class="right">Solis</th>
+                  <th class="right">Pico</th>
+                  <th>Horario Solar</th>
+                  <th class="right">Ahorro CFE</th>
+                  <th class="right">Lecturas</th>
                 </tr>
               </thead>
-              <tbody id="history-tbody">
-                <tr><td colspan="8" class="empty-cell">Sin datos en el periodo seleccionado.</td></tr>
-              </tbody>
+              <tbody id="daily-tbody"></tbody>
             </table>
+            <div id="daily-empty" class="empty-state hidden">No hay registros en este rango de fechas.</div>
           </div>
         </article>
-      </section>
+      </div>
 
-      <!-- PESTAÑA 3: FAMILIA Y AJUSTES -->
-      <section id="tab-familia" class="tab-pane hidden">
-        <div class="two-col-grid">
-          <!-- Cambiar propia contraseña (todos) -->
+      <!-- ==================== TAB: FAMILIA Y AJUSTES ==================== -->
+      <div id="tab-admin" class="hidden">
+        <div class="settings-grid">
+          <!-- Mi Cuenta -->
           <article class="card">
-            <div class="card-head">
-              <h2>🔐 Cambiar mi Contraseña</h2>
-              <p class="muted">Actualiza la contraseña de tu cuenta actual</p>
+            <div class="card-header">
+              <div>
+                <div class="card-eyebrow">Seguridad</div>
+                <h2 class="card-title">Mi Cuenta</h2>
+                <p id="my-account-info" class="card-subtitle">Sesión activa</p>
+              </div>
             </div>
-            <form id="own-password-form" class="form-stack">
-              <div class="field">
-                <label for="own-curr-pass">Contraseña actual</label>
-                <input id="own-curr-pass" type="password" required autocomplete="current-password" />
+
+            <div id="my-pass-msg" class="alert hidden"></div>
+
+            <form id="form-my-password">
+              <div class="form-group">
+                <label for="my-curr-pass">Contraseña actual</label>
+                <input id="my-curr-pass" class="input" type="password" required />
               </div>
-              <div class="field">
-                <label for="own-new-pass">Nueva contraseña (mín. 6 caracteres)</label>
-                <input id="own-new-pass" type="password" minlength="6" required autocomplete="new-password" />
+              <div class="form-group">
+                <label for="my-new-pass">Nueva contraseña (mín. 6 caracteres)</label>
+                <input id="my-new-pass" class="input" type="password" minlength="6" required />
               </div>
-              <div id="own-pass-msg" class="feedback hidden"></div>
-              <button type="submit" class="btn btn-primary">Guardar Contraseña</button>
+              <button id="btn-my-pass-submit" class="btn btn-primary" type="submit">Actualizar mi contraseña</button>
             </form>
           </article>
 
-          <!-- Ajustes de tarifa y meta (solo admin) -->
+          <!-- Tarifa y Meta Dinámica (Admin) -->
           <article id="admin-settings-card" class="card hidden">
-            <div class="card-head">
-              <h2>⚙️ Ajustes de Ahorro y Meta</h2>
-              <p class="muted">Solo visible para el administrador</p>
+            <div class="card-header">
+              <div>
+                <div class="card-eyebrow">Parámetros del hogar</div>
+                <h2 class="card-title">Tarifa CFE y Meta Estacional</h2>
+                <p class="card-subtitle">Ajusta tu tarifa DAC/1C y metas para climas.</p>
+              </div>
             </div>
-            <form id="settings-form" class="form-stack">
-              <div class="field">
-                <label for="cfg-tarifa">Tarifa eléctrica ($ MXN por kWh)</label>
-                <input id="cfg-tarifa" type="number" step="0.01" min="0.1" max="100" required />
+
+            <div id="settings-msg" class="alert hidden"></div>
+
+            <form id="form-settings">
+              <div class="form-group">
+                <label for="set-tarifa">Tarifa CFE (MXN por kWh)</label>
+                <input id="set-tarifa" class="input num" type="number" step="0.01" min="0.1" max="50" required />
               </div>
-              <div class="field">
-                <label for="cfg-meta-verano">Meta de Verano (kWh/día — climas 12:00 a 07:00 hrs)</label>
-                <input id="cfg-meta-verano" type="number" step="0.5" min="1" max="500" required />
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="set-meta-verano">Meta Verano (kWh/día)</label>
+                  <input id="set-meta-verano" class="input num" type="number" step="0.5" min="1" max="200" required />
+                </div>
+                <div class="form-group">
+                  <label for="set-meta-invierno">Meta Invierno (kWh/día)</label>
+                  <input id="set-meta-invierno" class="input num" type="number" step="0.5" min="1" max="200" required />
+                </div>
               </div>
-              <div class="field">
-                <label for="cfg-meta-invierno">Meta base de Invierno (kWh/día — días frescos/templados)</label>
-                <input id="cfg-meta-invierno" type="number" step="0.5" min="1" max="500" required />
-              </div>
-              <label class="checkbox-row">
-                <input type="checkbox" id="cfg-meta-auto" />
-                <span>Ajustar meta automáticamente según la temperatura de Boca del Río</span>
+
+              <label class="checkbox-card">
+                <input id="set-meta-auto" type="checkbox" />
+                <div>
+                  <div class="checkbox-title">Ajuste automático por clima (Boca del Río)</div>
+                  <div class="checkbox-desc">Adapta la meta diaria según temperatura y sensación térmica para uso de climas.</div>
+                </div>
               </label>
-              <div id="settings-msg" class="feedback hidden"></div>
-              <button type="submit" class="btn btn-primary">Actualizar Ajustes</button>
+
+              <p id="set-meta-preview" class="card-subtitle" style="margin-bottom:14px;"></p>
+
+              <button id="btn-settings-submit" class="btn btn-primary" type="submit">Guardar configuración</button>
             </form>
           </article>
         </div>
 
-        <!-- Gestión de familiares (solo admin) -->
-        <article id="admin-users-card" class="card hidden" style="margin-top: 1rem;">
-          <div class="card-head">
-            <h2>👨‍👩‍👧‍👦 Cuentas de Familiares</h2>
-            <p class="muted">Crea usuarios personales para tus familiares, restablece claves o revoca accesos</p>
+        <!-- Gestión de Usuarios Familiares (Admin) -->
+        <article id="admin-users-card" class="card hidden">
+          <div class="card-header">
+            <div>
+              <div class="card-eyebrow">Administración</div>
+              <h2 class="card-title">Accesos Familiares</h2>
+              <p class="card-subtitle">Crea cuentas individuales para que tu familia consulte la producción solar.</p>
+            </div>
           </div>
 
-          <form id="create-user-form" class="inline-user-form">
-            <div class="field">
-              <label for="new-username">Usuario (sin espacios)</label>
-              <input id="new-username" type="text" placeholder="ej. mama o papa" pattern="[a-z0-9._-]{3,32}" required />
+          <div id="create-user-msg" class="alert hidden"></div>
+
+          <form id="form-create-user" class="form-grid-inline">
+            <div>
+              <label for="new-user-username" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Usuario</label>
+              <input id="new-user-username" class="input" type="text" placeholder="ej. mama" required />
             </div>
-            <div class="field">
-              <label for="new-nombre">Nombre visible</label>
-              <input id="new-nombre" type="text" placeholder="ej. Mamá" required />
+            <div>
+              <label for="new-user-nombre" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Nombre visible</label>
+              <input id="new-user-nombre" class="input" type="text" placeholder="ej. Mamá" required />
             </div>
-            <div class="field">
-              <label for="new-password">Contraseña (mín. 6)</label>
-              <input id="new-password" type="password" minlength="6" required />
+            <div>
+              <label for="new-user-pass" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Contraseña</label>
+              <input id="new-user-pass" class="input" type="password" minlength="6" placeholder="mín. 6 caracteres" required />
             </div>
-            <div class="field">
-              <label for="new-role">Rol</label>
-              <select id="new-role">
-                <option value="familiar">Familiar (Solo lectura)</option>
-                <option value="admin">Administrador</option>
+            <div>
+              <label for="new-user-role" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Rol</label>
+              <select id="new-user-role" class="input">
+                <option value="familiar">Familiar</option>
+                <option value="admin">Admin</option>
               </select>
             </div>
-            <div class="field form-btn-align">
-              <button type="submit" class="btn btn-primary">+ Crear Cuenta</button>
-            </div>
+            <button id="btn-create-user" class="btn btn-primary" type="submit">+ Agregar</button>
           </form>
-          <div id="users-msg" class="feedback hidden"></div>
 
-          <div class="table-wrap" style="margin-top: 1rem;">
+          <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
                   <th>Usuario</th>
                   <th>Nombre</th>
                   <th>Rol</th>
-                  <th>Último Acceso</th>
-                  <th>Acciones</th>
+                  <th>Último acceso</th>
+                  <th class="right">Acciones</th>
                 </tr>
               </thead>
               <tbody id="users-tbody"></tbody>
             </table>
           </div>
         </article>
-      </section>
+      </div>
     </main>
   </div>
 
-  <!-- MODAL RESETEAR CONTRASEÑA (ADMIN) -->
-  <div id="reset-modal" class="modal-backdrop hidden">
+  <!-- ==================== MODAL RESTABLECER CONTRASEÑA ==================== -->
+  <div id="modal-reset-pass" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h3>Cambiar Contraseña de <span id="reset-target-name"></span></h3>
-      <form id="reset-pass-form" class="form-stack">
-        <input type="hidden" id="reset-target-id" />
-        <div class="field">
+      <h3 id="modal-reset-title" class="card-title" style="margin-bottom:14px;">Restablecer contraseña</h3>
+      <div id="reset-pass-msg" class="alert hidden"></div>
+      <form id="form-reset-pass">
+        <input id="reset-user-id" type="hidden" />
+        <div class="form-group">
           <label for="reset-new-pass">Nueva contraseña (mín. 6 caracteres)</label>
-          <input id="reset-new-pass" type="password" minlength="6" required />
+          <input id="reset-new-pass" class="input" type="password" minlength="6" required />
         </div>
-        <div id="reset-msg" class="feedback hidden"></div>
         <div class="modal-actions">
-          <button type="button" id="reset-cancel" class="btn btn-ghost">Cancelar</button>
-          <button type="submit" class="btn btn-primary">Actualizar Clave</button>
+          <button id="modal-reset-cancel" class="btn btn-outline" type="button">Cancelar</button>
+          <button class="btn btn-primary" type="submit">Guardar contraseña</button>
         </div>
       </form>
     </div>
   </div>
-
-  <script src="/static/app.js"></script>
 </body>
 </html>

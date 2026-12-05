@@ -1,32 +1,36 @@
+/* Monitor Solar Familiar — Frontend Logic (Light Mode) */
+
 (() => {
+  'use strict';
+
   const MAX_PLANT_W = 6600;
-  let currentUser = null;
-  let currentConfig = { tarifa_mxn_kwh: 3.5, meta_diaria_kwh: 25.0 };
-  let activePreset = 'today';
-  let activeRange = { start: '', end: '' };
-  let kwhMode = 'daily';
-  let lastDashboardData = null;
-  let autoRefreshTimer = null;
+  const POWER_ARC_LEN = 267.04;
+  const GOAL_RING_LEN = 289.03;
 
-  let powerChart = null;
-  let kwhChart = null;
-  let shareChart = null;
+  const state = {
+    user: null,
+    config: null,
+    weather: null,
+    dashboard: null,
+    rangePreset: 'today',
+    startDate: null,
+    endDate: null,
+    energyMode: 'daily',
+    activeTab: 'panel',
+    autoRefreshTimer: null,
+    charts: {
+      power: null,
+      energy: null,
+      share: null,
+    },
+  };
 
+  // ==================== HELPERS ====================
   const $ = (id) => document.getElementById(id);
 
-  function fmtNum(val, dec = 2) {
-    return Number(val || 0).toLocaleString('es-MX', {
-      minimumFractionDigits: dec,
-      maximumFractionDigits: dec,
-    });
-  }
-
-  function fmtMoney(val) {
-    return '$' + fmtNum(val, 2);
-  }
-
   function escapeHtml(str) {
-    return String(str ?? '')
+    if (str === null || str === undefined) return '';
+    return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -34,255 +38,389 @@
       .replace(/'/g, '&#39;');
   }
 
-  function showFeedback(el, msg, ok = true) {
+  function fmtNum(val, decimals = 2) {
+    const n = Number(val || 0);
+    return n.toLocaleString('es-MX', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+  }
+
+  function fmtInt(val) {
+    return Math.round(Number(val || 0)).toLocaleString('es-MX');
+  }
+
+  function fmtMoney(val) {
+    const n = Number(val || 0);
+    return '$' + n.toLocaleString('es-MX', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }) + ' MXN';
+  }
+
+  function fmtWatts(val) {
+    const n = Number(val || 0);
+    if (n >= 1000) {
+      return `${fmtNum(n / 1000, 2)} kW`;
+    }
+    return `${fmtInt(n)} W`;
+  }
+
+  function fmtRelativeSeconds(sec) {
+    if (sec === null || sec === undefined) return 'Sin datos';
+    if (sec < 90) return 'Hace un momento';
+    if (sec < 3600) return `Hace ${Math.round(sec / 60)} min`;
+    const hrs = Math.floor(sec / 3600);
+    return `Hace ${hrs} h`;
+  }
+
+  function showAlert(el, msg, isError = false) {
+    if (!el) return;
+    if (!msg) {
+      el.className = 'alert hidden';
+      el.textContent = '';
+      return;
+    }
+    el.className = `alert ${isError ? 'alert-error' : 'alert-success'}`;
     el.textContent = msg;
-    el.className = `feedback ${ok ? 'ok' : 'error'}`;
-    el.classList.remove('hidden');
   }
 
-  async function apiFetch(url, options = {}) {
-    const res = await fetch(url, {
+  async function api(url, options = {}) {
+    const opts = {
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
       ...options,
-    });
-    if (res.status === 401 && !url.endsWith('/api/login')) {
-      showLogin();
-      throw new Error('Sesión expirada');
+    };
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+      if (!url.includes('/api/login')) {
+        handleSessionExpired();
+      }
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || 'Sesión expirada o credenciales inválidas');
     }
-    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.detail || `Error HTTP ${res.status}`);
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `Error ${res.status}`);
     }
-    return data;
+    return res.json();
   }
 
-  function localDateISO(offsetDays = 0) {
-    const utcNow = new Date();
-    const localMs = utcNow.getTime() - 6 * 3600 * 1000 + offsetDays * 86400 * 1000;
-    return new Date(localMs).toISOString().slice(0, 10);
+  // ==================== AUTH & NAVIGATION ====================
+  function showLoginView() {
+    stopAutoRefresh();
+    $('login-view').classList.remove('hidden');
+    $('app-view').classList.add('hidden');
   }
 
-  function applyPreset(preset) {
-    activePreset = preset;
-    document.querySelectorAll('.chip-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.preset === preset);
+  function showAppView() {
+    $('login-view').classList.add('hidden');
+    $('app-view').classList.remove('hidden');
+  }
+
+  function handleSessionExpired() {
+    state.user = null;
+    showLoginView();
+  }
+
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tabName);
     });
 
-    const today = lastDashboardData?.range?.today_local || localDateISO(0);
-    let start = today;
-    let end = today;
+    $('tab-panel').classList.toggle('hidden', tabName !== 'panel');
+    $('tab-historial').classList.toggle('hidden', tabName !== 'historial');
+    $('tab-admin').classList.toggle('hidden', tabName !== 'admin');
+    $('date-toolbar').classList.toggle('hidden', tabName === 'admin');
 
-    if (preset === 'yesterday') {
-      const y = localDateISO(-1);
-      start = y;
-      end = y;
-    } else if (preset === '7d') {
-      start = localDateISO(-6);
-    } else if (preset === '30d') {
-      start = localDateISO(-29);
-    } else if (preset === 'month') {
-      start = today.slice(0, 8) + '01';
-    } else if (preset === 'all') {
-      start = lastDashboardData?.range?.min_date || '2026-09-01';
+    if (tabName === 'admin' && state.user?.role === 'admin') {
+      loadAdminUsers();
     }
+  }
 
-    activeRange = { start, end };
+  function applyUserToUI() {
+    const user = state.user;
+    if (!user) return;
+    const displayName = user.nombre || user.username;
+    $('user-name').textContent = displayName;
+    $('user-avatar').textContent = displayName.charAt(0).toUpperCase();
+    $('user-role-badge').textContent = user.role === 'admin' ? '· Admin' : '';
+    $('my-account-info').textContent = `${displayName} (@${user.username}) · Rol: ${user.role === 'admin' ? 'Administrador' : 'Familiar'}`;
+
+    const isAdmin = user.role === 'admin';
+    $('admin-settings-card').classList.toggle('hidden', !isAdmin);
+    $('admin-users-card').classList.toggle('hidden', !isAdmin);
+
+    if (isAdmin && state.config) {
+      populateSettingsForm(state.config);
+    }
+  }
+
+  function populateSettingsForm(cfg) {
+    if (!cfg) return;
+    $('set-tarifa').value = cfg.tarifa_mxn_kwh ?? 4.69;
+    $('set-meta-verano').value = cfg.meta_verano_kwh ?? 32;
+    $('set-meta-invierno').value = cfg.meta_invierno_kwh ?? 18;
+    $('set-meta-auto').checked = Boolean(cfg.meta_auto_clima);
+    const previewEl = $('set-meta-preview');
+    if (previewEl) {
+      previewEl.textContent = `Meta activa hoy: ${fmtNum(cfg.meta_diaria_kwh, 1)} kWh (${cfg.temporada || 'verano'}) — ${cfg.meta_motivo || ''}`;
+    }
+  }
+
+  // ==================== DATE RANGES ====================
+  function computePresetDates(preset) {
+    const todayStr = state.dashboard?.range?.today_local || new Date().toISOString().slice(0, 10);
+    const [y, m, d] = todayStr.split('-').map(Number);
+    const today = new Date(Date.UTC(y, m - 1, d));
+
+    const fmtIso = (dt) => dt.toISOString().slice(0, 10);
+    const shift = (days) => {
+      const copy = new Date(today.getTime());
+      copy.setUTCDate(copy.getUTCDate() + days);
+      return fmtIso(copy);
+    };
+
+    if (preset === 'today') return { start: todayStr, end: todayStr };
+    if (preset === 'yesterday') {
+      const yest = shift(-1);
+      return { start: yest, end: yest };
+    }
+    if (preset === '7d') return { start: shift(-6), end: todayStr };
+    if (preset === '30d') return { start: shift(-29), end: todayStr };
+    if (preset === 'month') {
+      const firstOfMonth = `${y}-${String(m).padStart(2, '0')}-01`;
+      return { start: firstOfMonth, end: todayStr };
+    }
+    if (preset === 'all') {
+      const minDate = state.dashboard?.range?.min_date || '2024-01-01';
+      return { start: minDate, end: todayStr };
+    }
+    return { start: todayStr, end: todayStr };
+  }
+
+  function setActivePreset(preset) {
+    state.rangePreset = preset;
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.range === preset);
+    });
+    const { start, end } = computePresetDates(preset);
+    state.startDate = start;
+    state.endDate = end;
     $('date-start').value = start;
     $('date-end').value = end;
   }
 
-  function showLogin() {
-    stopAutoRefresh();
-    currentUser = null;
-    $('app-view').classList.add('hidden');
-    $('login-view').classList.remove('hidden');
-  }
-
-  function showApp(meData) {
-    currentUser = meData.user;
-    currentConfig = meData.config;
-    $('login-view').classList.add('hidden');
-    $('app-view').classList.remove('hidden');
-
-    const roleLabel = currentUser.role === 'admin' ? 'Admin' : 'Familiar';
-    $('user-badge').textContent = `${currentUser.nombre} (${roleLabel})`;
-
-    const isAdmin = currentUser.role === 'admin';
-    $('admin-settings-card').classList.toggle('hidden', !isAdmin);
-    $('admin-users-card').classList.toggle('hidden', !isAdmin);
-
-    if (isAdmin) {
-      $('cfg-tarifa').value = currentConfig.tarifa_mxn_kwh;
-      $('cfg-meta-verano').value = currentConfig.meta_verano_kwh;
-      $('cfg-meta-invierno').value = currentConfig.meta_invierno_kwh;
-      $('cfg-meta-auto').checked = Boolean(currentConfig.meta_auto_clima);
-      loadUsers();
-    }
-
-    applyPreset('today');
-    loadDashboard();
-    startAutoRefresh();
-  }
-
-  async function initSession() {
-    try {
-      const me = await apiFetch('/api/me');
-      showApp(me);
-    } catch {
-      showLogin();
-    }
-  }
-
+  // ==================== DASHBOARD RENDER ====================
   async function loadDashboard() {
+    const params = new URLSearchParams();
+    if (state.startDate) params.set('start', state.startDate);
+    if (state.endDate) params.set('end', state.endDate);
+
     try {
-      const qs = new URLSearchParams({
-        start: activeRange.start,
-        end: activeRange.end,
-      });
-      const data = await apiFetch(`/api/solar/dashboard?${qs.toString()}`);
-      lastDashboardData = data;
-      renderDashboard(data);
+      const data = await api(`/api/solar/dashboard?${params.toString()}`);
+      state.dashboard = data;
+      state.config = data.config;
+      state.weather = data.weather;
+
+      if (!state.startDate || !state.endDate) {
+        state.startDate = data.range.start;
+        state.endDate = data.range.end;
+      }
+      $('date-start').value = data.range.start;
+      $('date-end').value = data.range.end;
+
+      renderWeather(data.weather);
+      renderLiveAndGoal(data);
+      renderSummaryKpis(data);
+      renderPowerChart(data.power_series);
+      renderEnergyChart(data);
+      renderShareAndRecords(data);
+      renderHistoryTable(data.daily);
+      updateExportLinks(data.range.start, data.range.end);
+
+      if (state.user?.role === 'admin' && data.config) {
+        populateSettingsForm(data.config);
+      }
+
+      const now = new Date();
+      $('last-update-label').textContent = `Act. ${now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}`;
     } catch (err) {
       console.error('Error cargando dashboard:', err);
     }
   }
 
-  function renderDashboard(data) {
-    const { live, summary, range, config, weather, power_series, daily, monthly } = data;
-    currentConfig = config;
-
-    // Clima en vivo Boca del Río
-    const wPill = $('weather-pill');
-    if (weather) {
-      $('weather-pill-text').textContent = `${weather.emoji} Boca del Río: ${weather.temp_actual}°C (Máx ${weather.temp_max}°C)`;
-      wPill.title = `${weather.descripcion} · Sensación actual: ${weather.sensacion_actual}°C (Máx ${weather.sensacion_max}°C) · Humedad: ${weather.humedad}%`;
-      wPill.classList.remove('hidden');
-    } else {
-      wPill.classList.add('hidden');
+  function renderWeather(weather) {
+    const pill = $('weather-pill');
+    if (!weather) {
+      pill.classList.add('hidden');
+      return;
     }
-
-    // Estado en vivo
-    const pill = $('live-pill');
-    const pillText = $('live-pill-text');
-    if (live) {
-      pill.className = `status-pill status-${live.estado}`;
-      const labels = {
-        generando: 'Generando Energía',
-        nocturno: 'Modo Nocturno',
-        espera: 'En Espera / Nublado',
-        sin_datos: 'Sin Lectura Reciente',
-      };
-      pillText.textContent = labels[live.estado] || 'Activo';
-      $('last-update-text').textContent = `Última lectura: ${live.timestamp_local} (UTC-6)`;
-
-      $('kpi-live-w').textContent = `${fmtNum(live.total_w, 0)} W`;
-      $('kpi-live-g').textContent = `${fmtNum(live.growatt_w, 0)} W`;
-      $('kpi-live-s').textContent = `${fmtNum(live.solis_w, 0)} W`;
-      const capPct = Math.min(100, Math.round((live.total_w / MAX_PLANT_W) * 100));
-      $('capacity-bar').style.width = `${capPct}%`;
-
-      $('kpi-today-kwh').textContent = `${fmtNum(live.hoy_total_kwh, 2)} kWh`;
-      $('kpi-goal-text').textContent = `${fmtNum(config.meta_diaria_kwh, 1)} kWh`;
-      $('kpi-today-mxn').textContent = fmtMoney(live.hoy_ahorro_mxn);
-      $('kpi-goal-reason').textContent = config.meta_motivo || '';
-      const goalPct = Math.min(100, Math.round((live.hoy_total_kwh / config.meta_diaria_kwh) * 100));
-      $('goal-bar').style.width = `${goalPct}%`;
-
-      const vsEl = $('kpi-today-vs');
-      if (live.ayer_total_kwh > 0) {
-        const diffPct = ((live.hoy_total_kwh - live.ayer_total_kwh) / live.ayer_total_kwh) * 100;
-        const sign = diffPct >= 0 ? '+' : '';
-        vsEl.textContent = `${sign}${diffPct.toFixed(0)}% vs ayer`;
-        vsEl.className = `kpi-tag ${diffPct >= 0 ? 'green' : 'neutral'}`;
-      } else {
-        vsEl.textContent = 'Hoy';
-        vsEl.className = 'kpi-tag neutral';
-      }
-
-      $('rec-window-today').textContent =
-        live.hoy_inicio_sol && live.hoy_fin_sol
-          ? `${live.hoy_inicio_sol} – ${live.hoy_fin_sol} hrs`
-          : 'Sin generación hoy';
-    }
-
-    // Periodo y ahorro
-    $('kpi-range-days').textContent = range.days === 1 ? '1 día' : `${range.days} días`;
-    $('kpi-period-kwh').textContent = `${fmtNum(summary.total_kwh, 2)} kWh`;
-    $('kpi-avg-kwh').textContent = `${fmtNum(summary.promedio_diario_kwh, 2)} kWh/día`;
-    $('kpi-period-g').textContent = `${fmtNum(summary.growatt_kwh, 2)} kWh`;
-    $('kpi-period-s').textContent = `${fmtNum(summary.solis_kwh, 2)} kWh`;
-
-    $('kpi-tarifa-tag').textContent = `$${fmtNum(config.tarifa_mxn_kwh, 2)}/kWh`;
-    $('kpi-ahorro-mxn').textContent = fmtMoney(summary.ahorro_mxn);
-    $('kpi-co2-kg').textContent = `${fmtNum(summary.co2_evitado_kg, 1)} kg`;
-    $('kpi-alltime-mxn').textContent = fmtMoney(summary.all_time_ahorro_mxn);
-
-    // Participación y récords
-    $('share-g-text').textContent = `${fmtNum(summary.growatt_kwh, 2)} kWh (${summary.growatt_pct}%)`;
-    $('share-s-text').textContent = `${fmtNum(summary.solis_kwh, 2)} kWh (${summary.solis_pct}%)`;
-    $('rec-best-day').textContent = summary.mejor_dia
-      ? `${summary.mejor_dia.dia} (${fmtNum(summary.mejor_dia.total_kwh, 2)} kWh)`
-      : '—';
-    $('rec-peak-w').textContent = summary.pico_rango
-      ? `${fmtNum(summary.pico_rango.total_w, 0)} W (${summary.pico_rango.momento})`
-      : '—';
-    $('rec-alltime-kwh').textContent = `${fmtNum(summary.all_time_kwh, 2)} kWh (${fmtMoney(summary.all_time_ahorro_mxn)})`;
-    $('rec-db-rows').textContent = `${Number(range.total_db_rows || 0).toLocaleString('es-MX')} registros`;
-
-    // Enlaces CSV sincronizados con rango activo
-    const csvQs = new URLSearchParams({ start: range.start, end: range.end });
-    $('btn-export-daily').href = `/api/solar/export?mode=daily&${csvQs.toString()}`;
-    $('btn-export-raw').href = `/api/solar/export?mode=raw&${csvQs.toString()}`;
-
-    renderPowerChart(power_series);
-    renderKwhChart(kwhMode === 'daily' ? daily : monthly);
-    renderShareChart(summary.growatt_kwh, summary.solis_kwh);
-    renderHistoryTable(daily);
+    pill.classList.remove('hidden');
+    $('weather-emoji').textContent = weather.emoji || '🌤️';
+    $('weather-temp').textContent = `${Math.round(weather.temp_actual)}°C`;
+    $('weather-desc').textContent = `${weather.ciudad || 'Boca del Río'} · ${weather.descripcion || ''}`;
   }
 
-  function renderPowerChart(series) {
-    const granMap = {
-      '5min': 'Lecturas reales cada 5 minutos (hora local UTC-6)',
-      hourly_avg: 'Promedio horario (W) en el rango seleccionado',
-      daily_peak: 'Potencia pico diaria (W) en rangos mayores a 14 días',
-    };
-    $('power-granularity-note').textContent = granMap[series.granularity] || '';
+  function renderLiveAndGoal(data) {
+    const live = data.live || {};
+    const cfg = data.config || {};
 
-    const ctx = $('power-chart').getContext('2d');
-    if (powerChart) powerChart.destroy();
-    powerChart = new Chart(ctx, {
+    // Topbar live pill
+    const badge = $('live-badge');
+    const badgeText = $('live-badge-text');
+    badge.className = 'status-pill';
+    if (live.estado === 'generando') {
+      badge.classList.add('live');
+      badgeText.textContent = `Generando · ${fmtWatts(live.total_w)}`;
+    } else if (live.estado === 'nocturno') {
+      badge.classList.add('night');
+      badgeText.textContent = 'Modo nocturno';
+    } else if (live.estado === 'espera') {
+      badge.classList.add('warn');
+      badgeText.textContent = 'Sin lectura reciente';
+    } else {
+      badgeText.textContent = 'Sin datos';
+    }
+
+    // Semicircular SVG Gauge
+    const totalW = Number(live.total_w || 0);
+    const gW = Number(live.growatt_w || 0);
+    const sW = Number(live.solis_w || 0);
+    const capRatio = Math.max(0, Math.min(1, totalW / MAX_PLANT_W));
+    const arcOffset = POWER_ARC_LEN * (1 - capRatio);
+
+    $('power-arc-fill').style.strokeDashoffset = arcOffset.toFixed(2);
+    $('live-total-w').textContent = `${fmtInt(totalW)} W`;
+    $('live-capacity-pct').textContent = `${Math.round(capRatio * 100)}% de 6.6 kW instalados`;
+    $('live-time-ago').textContent = fmtRelativeSeconds(live.segundos_atras);
+
+    // Split bar Growatt vs Solis
+    const invSum = gW + sW;
+    const gPct = invSum > 0 ? (gW / invSum) * 100 : 50;
+    const sPct = invSum > 0 ? 100 - gPct : 50;
+    $('live-split-g').style.width = `${gPct.toFixed(1)}%`;
+    $('live-split-s').style.width = `${sPct.toFixed(1)}%`;
+    $('live-growatt-w').textContent = `${fmtInt(gW)} W`;
+    $('live-solis-w').textContent = `${fmtInt(sW)} W`;
+
+    // Goal Circular Ring
+    const hoyKwh = Number(live.hoy_total_kwh || 0);
+    const metaKwh = Math.max(1, Number(cfg.meta_diaria_kwh || 32));
+    const rawPct = (hoyKwh / metaKwh) * 100;
+    const ringRatio = Math.max(0, Math.min(1, hoyKwh / metaKwh));
+    const ringOffset = GOAL_RING_LEN * (1 - ringRatio);
+
+    const ringEl = $('goal-ring-fill');
+    ringEl.style.strokeDashoffset = ringOffset.toFixed(2);
+    ringEl.style.stroke = rawPct >= 80 ? '#10b981' : '#f59e0b';
+
+    $('goal-ring-pct').textContent = `${Math.round(rawPct)}%`;
+    $('hoy-total-kwh').textContent = `${fmtNum(hoyKwh, 2)} kWh`;
+    $('meta-target-kwh').textContent = `de ${fmtNum(metaKwh, 1)} kWh`;
+    $('hoy-ahorro-mxn').textContent = `${fmtMoney(live.hoy_ahorro_mxn)} hoy`;
+    $('ayer-total-kwh').textContent = `${fmtNum(live.ayer_total_kwh, 2)} kWh`;
+
+    const winStart = live.hoy_inicio_sol || '--:--';
+    const winEnd = live.hoy_fin_sol || '--:--';
+    $('hoy-solar-window').textContent = `Sol: ${winStart} – ${winEnd}`;
+
+    const seasonBadge = $('meta-season-badge');
+    const isSummer = (cfg.temporada || 'verano') === 'verano';
+    seasonBadge.className = `hero-badge ${isSummer ? 'amber' : 'sky'}`;
+    seasonBadge.textContent = `${isSummer ? '☀️ Verano' : '❄️ Invierno'}${cfg.meta_auto_clima ? ' · Auto clima' : ''}`;
+
+    $('meta-reason-line').textContent = cfg.meta_motivo || 'Meta configurada manualmente.';
+  }
+
+  function renderSummaryKpis(data) {
+    const sum = data.summary || {};
+    const cfg = data.config || {};
+
+    $('sum-total-kwh').textContent = `${fmtNum(sum.total_kwh, 2)} kWh`;
+    $('sum-daily-avg').textContent = `Promedio: ${fmtNum(sum.promedio_diario_kwh, 2)} kWh/día`;
+
+    $('sum-ahorro-mxn').textContent = fmtMoney(sum.ahorro_mxn);
+    $('sum-tarifa-note').textContent = `Tarifa $${fmtNum(cfg.tarifa_mxn_kwh, 2)}/kWh · Total: ${fmtMoney(sum.all_time_ahorro_mxn)}`;
+
+    $('sum-co2-kg').textContent = `${fmtNum(sum.co2_evitado_kg, 1)} kg`;
+    $('sum-all-time-kwh').textContent = `Histórico: ${fmtNum(sum.all_time_kwh, 1)} kWh`;
+  }
+
+  // ==================== CHARTS (LIGHT MODE) ====================
+  const lightTooltip = {
+    backgroundColor: '#ffffff',
+    titleColor: '#0f172a',
+    bodyColor: '#475569',
+    borderColor: '#e2e8f0',
+    borderWidth: 1,
+    padding: 10,
+    cornerRadius: 10,
+    displayColors: true,
+    boxPadding: 4,
+  };
+
+  function renderPowerChart(series) {
+    if (!window.Chart) return;
+    const ctx = $('chart-power').getContext('2d');
+
+    const granMap = {
+      '5min': 'Cada 5 min',
+      hourly_avg: 'Promedio por hora',
+      daily_peak: 'Pico diario',
+    };
+    $('power-granularity-badge').textContent = granMap[series?.granularity] || 'Serie';
+
+    const labels = series?.labels || [];
+    const totalW = series?.total_w || [];
+    const growattW = series?.growatt_w || [];
+    const solisW = series?.solis_w || [];
+
+    const grad = ctx.createLinearGradient(0, 0, 0, 290);
+    grad.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
+    grad.addColorStop(1, 'rgba(245, 158, 11, 0.0)');
+
+    if (state.charts.power) {
+      state.charts.power.destroy();
+    }
+
+    state.charts.power = new Chart(ctx, {
       type: 'line',
       data: {
-        labels: series.labels,
+        labels,
         datasets: [
           {
-            label: 'Total Combinado (W)',
-            data: series.total_w,
-            borderColor: '#f59e0b',
-            backgroundColor: 'rgba(245, 158, 11, 0.14)',
-            borderWidth: 2.2,
+            label: 'Total (W)',
+            data: totalW,
+            borderColor: '#0f172a',
+            backgroundColor: grad,
             fill: true,
-            tension: 0.25,
-            pointRadius: series.labels.length > 90 ? 0 : 2,
+            borderWidth: 2.2,
+            tension: 0.32,
+            pointRadius: 0,
+            pointHoverRadius: 5,
           },
           {
             label: 'Growatt (W)',
-            data: series.growatt_w,
-            borderColor: '#10b981',
+            data: growattW,
+            borderColor: '#f59e0b',
             borderWidth: 1.8,
-            fill: false,
-            tension: 0.25,
+            tension: 0.32,
             pointRadius: 0,
+            pointHoverRadius: 4,
           },
           {
             label: 'Solis (W)',
-            data: series.solis_w,
-            borderColor: '#38bdf8',
+            data: solisW,
+            borderColor: '#0ea5e9',
             borderWidth: 1.8,
-            fill: false,
-            tension: 0.25,
+            tension: 0.32,
             pointRadius: 0,
+            pointHoverRadius: 4,
           },
         ],
       },
@@ -291,28 +429,63 @@
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { labels: { color: '#cbd5e1', usePointStyle: true } },
+          legend: { display: false },
+          tooltip: {
+            ...lightTooltip,
+            callbacks: {
+              label: (item) => ` ${item.dataset.label}: ${fmtInt(item.parsed.y)} W`,
+            },
+          },
         },
         scales: {
-          x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(148,163,184,0.08)' } },
+          x: {
+            grid: { display: false },
+            border: { display: false },
+            ticks: {
+              color: '#64748b',
+              maxTicksLimit: 10,
+              font: { size: 11 },
+            },
+          },
           y: {
             beginAtZero: true,
-            ticks: { color: '#94a3b8', callback: (v) => `${v} W` },
-            grid: { color: 'rgba(148,163,184,0.08)' },
+            border: { display: false },
+            grid: { color: '#f1f5f9' },
+            ticks: {
+              color: '#64748b',
+              font: { size: 11 },
+              callback: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)} kW` : `${v} W`),
+            },
           },
         },
       },
     });
   }
 
-  function renderKwhChart(items) {
-    const labels = items.map((i) => (kwhMode === 'daily' ? i.dia : i.mes));
-    const gData = items.map((i) => i.growatt_kwh);
-    const sData = items.map((i) => i.solis_kwh);
+  function renderEnergyChart(data) {
+    if (!window.Chart) return;
+    const ctx = $('chart-energy').getContext('2d');
+    const isMonthly = state.energyMode === 'monthly';
 
-    const ctx = $('kwh-chart').getContext('2d');
-    if (kwhChart) kwhChart.destroy();
-    kwhChart = new Chart(ctx, {
+    $('energy-mode-daily').classList.toggle('active', !isMonthly);
+    $('energy-mode-monthly').classList.toggle('active', isMonthly);
+    $('energy-subtitle').textContent = isMonthly
+      ? 'Acumulado mensual por inversor (kWh)'
+      : 'Producción diaria por inversor (kWh)';
+
+    const rows = isMonthly
+      ? [...(data.monthly || [])].reverse()
+      : [...(data.daily || [])].reverse();
+
+    const labels = rows.map((r) => (isMonthly ? r.mes : r.dia.slice(5)));
+    const gData = rows.map((r) => Number(r.growatt_kwh || 0));
+    const sData = rows.map((r) => Number(r.solis_kwh || 0));
+
+    if (state.charts.energy) {
+      state.charts.energy.destroy();
+    }
+
+    state.charts.energy = new Chart(ctx, {
       type: 'bar',
       data: {
         labels,
@@ -320,14 +493,16 @@
           {
             label: 'Growatt (kWh)',
             data: gData,
-            backgroundColor: '#10b981',
-            borderRadius: 4,
+            backgroundColor: '#f59e0b',
+            borderRadius: 5,
+            stack: 'solar',
           },
           {
             label: 'Solis (kWh)',
             data: sData,
-            backgroundColor: '#38bdf8',
-            borderRadius: 4,
+            backgroundColor: '#0ea5e9',
+            borderRadius: 5,
+            stack: 'solar',
           },
         ],
       },
@@ -336,104 +511,185 @@
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { labels: { color: '#cbd5e1' } },
+          legend: {
+            position: 'top',
+            align: 'end',
+            labels: {
+              usePointStyle: true,
+              pointStyle: 'circle',
+              color: '#475569',
+              font: { size: 12, weight: '600' },
+            },
+          },
           tooltip: {
+            ...lightTooltip,
             callbacks: {
-              footer: (tooltipItems) => {
-                const sum = tooltipItems.reduce((acc, it) => acc + Number(it.parsed.y || 0), 0);
-                return `Total: ${sum.toFixed(2)} kWh (${fmtMoney(sum * currentConfig.tarifa_mxn_kwh)})`;
-              },
+              label: (item) => ` ${item.dataset.label}: ${fmtNum(item.parsed.y, 2)} kWh`,
             },
           },
         },
         scales: {
-          x: { stacked: true, ticks: { color: '#94a3b8' }, grid: { display: false } },
+          x: {
+            stacked: true,
+            grid: { display: false },
+            border: { display: false },
+            ticks: { color: '#64748b', font: { size: 11 } },
+          },
           y: {
             stacked: true,
             beginAtZero: true,
-            ticks: { color: '#94a3b8', callback: (v) => `${v} kWh` },
-            grid: { color: 'rgba(148,163,184,0.08)' },
+            border: { display: false },
+            grid: { color: '#f1f5f9' },
+            ticks: {
+              color: '#64748b',
+              font: { size: 11 },
+              callback: (v) => `${v} kWh`,
+            },
           },
         },
       },
     });
   }
 
-  function renderShareChart(gKwh, sKwh) {
-    const ctx = $('share-chart').getContext('2d');
-    if (shareChart) shareChart.destroy();
-    const hasData = gKwh > 0 || sKwh > 0;
-    shareChart = new Chart(ctx, {
-      type: 'doughnut',
-      data: {
-        labels: hasData ? ['Growatt TL-X', 'SolisCloud'] : ['Sin datos'],
-        datasets: [
-          {
-            data: hasData ? [gKwh, sKwh] : [1],
-            backgroundColor: hasData ? ['#10b981', '#38bdf8'] : ['#334155'],
-            borderWidth: 0,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: '66%',
-        plugins: {
-          legend: { display: false },
+  function renderShareAndRecords(data) {
+    const sum = data.summary || {};
+    const live = data.live || {};
+    const range = data.range || {};
+
+    // Donut share
+    const gKwh = Number(sum.growatt_kwh || 0);
+    const sKwh = Number(sum.solis_kwh || 0);
+    const gPct = Number(sum.growatt_pct || 0);
+    const sPct = Number(sum.solis_pct || 0);
+
+    $('share-center-kwh').textContent = `${fmtNum(sum.total_kwh, 1)} kWh`;
+    $('share-g-pct').textContent = `(${fmtNum(gPct, 1)}%)`;
+    $('share-s-pct').textContent = `(${fmtNum(sPct, 1)}%)`;
+    $('share-g-kwh').textContent = `${fmtNum(gKwh, 2)} kWh`;
+    $('share-s-kwh').textContent = `${fmtNum(sKwh, 2)} kWh`;
+    $('share-bar-g').style.width = `${Math.min(100, gPct)}%`;
+    $('share-bar-s').style.width = `${Math.min(100, sPct)}%`;
+
+    if (window.Chart) {
+      const ctx = $('chart-share').getContext('2d');
+      if (state.charts.share) {
+        state.charts.share.destroy();
+      }
+      state.charts.share = new Chart(ctx, {
+        type: 'doughnut',
+        data: {
+          labels: ['Growatt', 'Solis'],
+          datasets: [
+            {
+              data: gKwh + sKwh > 0 ? [gKwh, sKwh] : [1, 1],
+              backgroundColor: gKwh + sKwh > 0 ? ['#f59e0b', '#0ea5e9'] : ['#e2e8f0', '#cbd5e1'],
+              borderWidth: 0,
+              hoverOffset: 4,
+            },
+          ],
         },
-      },
-    });
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '73%',
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              ...lightTooltip,
+              callbacks: {
+                label: (item) => ` ${item.label}: ${fmtNum(item.parsed, 2)} kWh`,
+              },
+            },
+          },
+        },
+      });
+    }
+
+    // 2x2 Visual Records
+    if (sum.mejor_dia) {
+      $('rec-best-day-kwh').textContent = `${fmtNum(sum.mejor_dia.total_kwh, 2)} kWh`;
+      $('rec-best-day-date').textContent = sum.mejor_dia.dia;
+    } else {
+      $('rec-best-day-kwh').textContent = '-- kWh';
+      $('rec-best-day-date').textContent = 'Sin datos';
+    }
+
+    if (sum.pico_rango) {
+      $('rec-peak-w').textContent = `${fmtInt(sum.pico_rango.total_w)} W`;
+      $('rec-peak-detail').textContent = sum.pico_rango.momento || '--';
+    } else {
+      $('rec-peak-w').textContent = '-- W';
+      $('rec-peak-detail').textContent = '--';
+    }
+
+    $('rec-today-peak-w').textContent = `${fmtInt(live.hoy_pico_w || 0)} W`;
+    $('rec-today-muestras').textContent = `${fmtInt(live.hoy_muestras || 0)} lecturas hoy`;
+
+    $('rec-db-rows').textContent = fmtInt(range.total_db_rows || 0);
+    $('rec-db-range').textContent = range.min_date && range.max_date
+      ? `${range.min_date} a ${range.max_date}`
+      : 'Sin rango';
   }
 
-  function renderHistoryTable(daily) {
-    const tbody = $('history-tbody');
-    if (!daily || daily.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Sin datos en el periodo seleccionado.</td></tr>';
+  // ==================== HISTORY & CSV ====================
+  function renderHistoryTable(dailyRows) {
+    const tbody = $('daily-tbody');
+    const empty = $('daily-empty');
+    if (!dailyRows || dailyRows.length === 0) {
+      tbody.innerHTML = '';
+      empty.classList.remove('hidden');
       return;
     }
-    const rowsDesc = [...daily].reverse();
-    tbody.innerHTML = rowsDesc
+    empty.classList.add('hidden');
+    tbody.innerHTML = dailyRows
       .map(
         (r) => `
       <tr>
         <td><strong>${escapeHtml(r.dia)}</strong></td>
-        <td><strong>${fmtNum(r.total_kwh, 2)}</strong></td>
-        <td>${fmtNum(r.growatt_kwh, 2)}</td>
-        <td>${fmtNum(r.solis_kwh, 2)}</td>
-        <td>${fmtNum(r.pico_w, 0)} W</td>
-        <td>${escapeHtml(r.inicio_sol)} – ${escapeHtml(r.fin_sol)}</td>
-        <td class="green-text">${fmtMoney(r.ahorro_mxn)}</td>
-        <td>${r.muestras}</td>
-      </tr>`
+        <td class="right num"><strong>${fmtNum(r.total_kwh, 2)}</strong></td>
+        <td class="right num">${fmtNum(r.growatt_kwh, 2)}</td>
+        <td class="right num">${fmtNum(r.solis_kwh, 2)}</td>
+        <td class="right num">${fmtInt(r.pico_w)} W</td>
+        <td class="num">${escapeHtml(r.inicio_sol || '--:--')} – ${escapeHtml(r.fin_sol || '--:--')}</td>
+        <td class="right num"><span class="badge-soft emerald">${fmtMoney(r.ahorro_mxn)}</span></td>
+        <td class="right num">${fmtInt(r.muestras)}</td>
+      </tr>
+    `
       )
       .join('');
   }
 
-  async function loadUsers() {
+  function updateExportLinks(start, end) {
+    const q = new URLSearchParams({ start, end });
+    $('btn-export-daily').href = `/api/solar/export?mode=daily&${q.toString()}`;
+    $('btn-export-raw').href = `/api/solar/export?mode=raw&${q.toString()}`;
+  }
+
+  // ==================== ADMIN USERS ====================
+  async function loadAdminUsers() {
     try {
-      const { users } = await apiFetch('/api/users');
+      const data = await api('/api/users');
+      const users = data.users || [];
       const tbody = $('users-tbody');
       tbody.innerHTML = users
         .map((u) => {
-          const isSelf = currentUser && u.id === currentUser.id;
+          const isSelf = u.id === state.user?.id;
+          const roleBadge = u.role === 'admin'
+            ? '<span class="badge-soft amber">Admin</span>'
+            : '<span class="badge-soft slate">Familiar</span>';
+          const lastLogin = u.ultimo_acceso ? escapeHtml(u.ultimo_acceso.slice(0, 16).replace('T', ' ')) : 'Nunca';
           return `
             <tr>
-              <td><code>${escapeHtml(u.username)}</code></td>
+              <td><strong>@${escapeHtml(u.username)}</strong></td>
               <td>${escapeHtml(u.nombre)}</td>
-              <td><span class="role-badge role-${escapeHtml(u.role)}">${u.role === 'admin' ? 'Admin' : 'Familiar'}</span></td>
-              <td>${escapeHtml(u.ultimo_acceso || 'Nunca')}</td>
-              <td>
-                <div class="table-actions">
-                  <button type="button" class="btn btn-ghost btn-sm btn-reset-user" data-id="${u.id}" data-name="${escapeHtml(u.nombre)}">🔑 Clave</button>
-                  ${
-                    isSelf
-                      ? ''
-                      : `<button type="button" class="btn btn-danger-outline btn-sm btn-del-user" data-id="${u.id}" data-name="${escapeHtml(u.nombre)}">🗑️ Borrar</button>`
-                  }
-                </div>
+              <td>${roleBadge}</td>
+              <td class="num">${lastLogin}</td>
+              <td class="right">
+                <button class="btn btn-outline btn-sm btn-reset-user" data-id="${u.id}" data-name="${escapeHtml(u.nombre || u.username)}" type="button">Clave</button>
+                ${isSelf ? '' : `<button class="btn btn-danger-soft btn-sm btn-del-user" data-id="${u.id}" data-name="${escapeHtml(u.username)}" type="button">Eliminar</button>`}
               </td>
-            </tr>`;
+            </tr>
+          `;
         })
         .join('');
     } catch (err) {
@@ -441,211 +697,248 @@
     }
   }
 
+  // ==================== AUTO REFRESH ====================
   function startAutoRefresh() {
     stopAutoRefresh();
-    if ($('auto-refresh-chk').checked) {
-      autoRefreshTimer = setInterval(loadDashboard, 60000);
-    }
+    if (!$('auto-refresh-toggle').checked) return;
+    state.autoRefreshTimer = setInterval(() => {
+      if (state.user && !document.hidden) {
+        loadDashboard();
+      }
+    }, 60000);
   }
 
   function stopAutoRefresh() {
-    if (autoRefreshTimer) {
-      clearInterval(autoRefreshTimer);
-      autoRefreshTimer = null;
+    if (state.autoRefreshTimer) {
+      clearInterval(state.autoRefreshTimer);
+      state.autoRefreshTimer = null;
     }
   }
 
-  // EVENTOS UI
-  $('toggle-login-pass').addEventListener('click', () => {
-    const inp = $('login-password');
-    inp.type = inp.type === 'password' ? 'text' : 'password';
-  });
-
-  $('login-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const errEl = $('login-error');
-    errEl.classList.add('hidden');
-    $('login-submit').disabled = true;
-    try {
-      await apiFetch('/api/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: $('login-username').value,
-          password: $('login-password').value,
-        }),
-      });
-      $('login-password').value = '';
-      const me = await apiFetch('/api/me');
-      showApp(me);
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    } finally {
-      $('login-submit').disabled = false;
-    }
-  });
-
-  $('btn-logout').addEventListener('click', async () => {
-    await apiFetch('/api/logout', { method: 'POST' }).catch(() => {});
-    showLogin();
-  });
-
-  $('btn-refresh').addEventListener('click', loadDashboard);
-  $('auto-refresh-chk').addEventListener('change', () => {
-    if ($('auto-refresh-chk').checked) startAutoRefresh();
-    else stopAutoRefresh();
-  });
-
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab-pane').forEach((p) => p.classList.add('hidden'));
-      $(`tab-${tab}`).classList.remove('hidden');
-      $('date-bar').classList.toggle('hidden', tab === 'familia');
+  // ==================== EVENTS & INIT ====================
+  function bindEvents() {
+    // Password eye toggle
+    $('toggle-password').addEventListener('click', () => {
+      const input = $('login-password');
+      input.type = input.type === 'password' ? 'text' : 'password';
     });
-  });
 
-  document.querySelectorAll('.chip-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      applyPreset(btn.dataset.preset);
-      loadDashboard();
-    });
-  });
+    // Login form
+    $('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showAlert($('login-error'), '');
+      const btn = $('login-submit');
+      btn.disabled = true;
+      btn.textContent = 'Entrando...';
 
-  $('custom-range-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    document.querySelectorAll('.chip-btn').forEach((b) => b.classList.remove('active'));
-    activeRange = {
-      start: $('date-start').value,
-      end: $('date-end').value,
-    };
-    loadDashboard();
-  });
-
-  document.querySelectorAll('.seg-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      kwhMode = btn.dataset.kwhMode;
-      document.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      if (lastDashboardData) {
-        renderKwhChart(kwhMode === 'daily' ? lastDashboardData.daily : lastDashboardData.monthly);
-      }
-    });
-  });
-
-  $('own-password-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = $('own-pass-msg');
-    try {
-      await apiFetch('/api/me/password', {
-        method: 'POST',
-        body: JSON.stringify({
-          current_password: $('own-curr-pass').value,
-          new_password: $('own-new-pass').value,
-        }),
-      });
-      $('own-curr-pass').value = '';
-      $('own-new-pass').value = '';
-      showFeedback(msg, 'Contraseña actualizada correctamente.', true);
-    } catch (err) {
-      showFeedback(msg, err.message, false);
-    }
-  });
-
-  $('settings-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = $('settings-msg');
-    try {
-      const resp = await apiFetch('/api/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          tarifa_mxn_kwh: parseFloat($('cfg-tarifa').value),
-          meta_verano_kwh: parseFloat($('cfg-meta-verano').value),
-          meta_invierno_kwh: parseFloat($('cfg-meta-invierno').value),
-          meta_auto_clima: $('cfg-meta-auto').checked,
-        }),
-      });
-      showFeedback(
-        msg,
-        `Ajustes guardados. Meta activa hoy: ${fmtNum(resp.meta_diaria_kwh, 1)} kWh (${resp.meta_motivo}).`,
-        true
-      );
-      loadDashboard();
-    } catch (err) {
-      showFeedback(msg, err.message, false);
-    }
-  });
-
-  $('create-user-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = $('users-msg');
-    try {
-      await apiFetch('/api/users', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: $('new-username').value.trim().toLowerCase(),
-          nombre: $('new-nombre').value.trim(),
-          password: $('new-password').value,
-          role: $('new-role').value,
-        }),
-      });
-      $('new-username').value = '';
-      $('new-nombre').value = '';
-      $('new-password').value = '';
-      showFeedback(msg, 'Cuenta familiar creada exitosamente.', true);
-      loadUsers();
-    } catch (err) {
-      showFeedback(msg, err.message, false);
-    }
-  });
-
-  $('users-tbody').addEventListener('click', async (e) => {
-    const resetBtn = e.target.closest('.btn-reset-user');
-    if (resetBtn) {
-      $('reset-target-id').value = resetBtn.dataset.id;
-      $('reset-target-name').textContent = resetBtn.dataset.name;
-      $('reset-new-pass').value = '';
-      $('reset-msg').classList.add('hidden');
-      $('reset-modal').classList.remove('hidden');
-      return;
-    }
-
-    const delBtn = e.target.closest('.btn-del-user');
-    if (delBtn) {
-      const name = delBtn.dataset.name;
-      if (!confirm(`¿Seguro que deseas eliminar la cuenta de "${name}"?`)) return;
-      const msg = $('users-msg');
       try {
-        await apiFetch(`/api/users/${delBtn.dataset.id}`, { method: 'DELETE' });
-        showFeedback(msg, `Cuenta de "${name}" eliminada.`, true);
-        loadUsers();
+        await api('/api/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: $('login-username').value.trim(),
+            password: $('login-password').value,
+          }),
+        });
+        await bootstrapAuthenticatedApp();
       } catch (err) {
-        showFeedback(msg, err.message, false);
+        showAlert($('login-error'), err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Entrar al Monitor';
       }
-    }
-  });
+    });
 
-  $('reset-cancel').addEventListener('click', () => $('reset-modal').classList.add('hidden'));
+    // Logout
+    $('btn-logout').addEventListener('click', async () => {
+      await api('/api/logout', { method: 'POST' }).catch(() => {});
+      state.user = null;
+      showLoginView();
+    });
 
-  $('reset-pass-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const msg = $('reset-msg');
-    const uid = $('reset-target-id').value;
-    try {
-      await apiFetch(`/api/users/${uid}/password`, {
-        method: 'PUT',
-        body: JSON.stringify({ new_password: $('reset-new-pass').value }),
+    // Tabs
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Presets
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setActivePreset(btn.dataset.range);
+        loadDashboard();
       });
-      $('reset-modal').classList.add('hidden');
-      showFeedback($('users-msg'), 'Contraseña actualizada correctamente.', true);
-    } catch (err) {
-      showFeedback(msg, err.message, false);
-    }
-  });
+    });
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    // Custom range
+    $('btn-apply-range').addEventListener('click', () => {
+      const start = $('date-start').value;
+      const end = $('date-end').value;
+      if (!start || !end) return;
+      state.rangePreset = 'custom';
+      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+      state.startDate = start;
+      state.endDate = end;
+      loadDashboard();
+    });
+
+    // Manual & auto refresh
+    $('btn-refresh').addEventListener('click', () => loadDashboard());
+    $('auto-refresh-toggle').addEventListener('change', () => {
+      if ($('auto-refresh-toggle').checked) {
+        startAutoRefresh();
+      } else {
+        stopAutoRefresh();
+      }
+    });
+
+    // Daily/Monthly energy toggle
+    $('energy-mode-daily').addEventListener('click', () => {
+      state.energyMode = 'daily';
+      if (state.dashboard) renderEnergyChart(state.dashboard);
+    });
+    $('energy-mode-monthly').addEventListener('click', () => {
+      state.energyMode = 'monthly';
+      if (state.dashboard) renderEnergyChart(state.dashboard);
+    });
+
+    // Change own password
+    $('form-my-password').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = $('my-pass-msg');
+      showAlert(msgEl, '');
+      try {
+        await api('/api/me/password', {
+          method: 'POST',
+          body: JSON.stringify({
+            current_password: $('my-curr-pass').value,
+            new_password: $('my-new-pass').value,
+          }),
+        });
+        $('form-my-password').reset();
+        showAlert(msgEl, 'Contraseña actualizada correctamente.');
+      } catch (err) {
+        showAlert(msgEl, err.message, true);
+      }
+    });
+
+    // Admin settings
+    $('form-settings').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = $('settings-msg');
+      showAlert(msgEl, '');
+      try {
+        const res = await api('/api/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            tarifa_mxn_kwh: parseFloat($('set-tarifa').value),
+            meta_verano_kwh: parseFloat($('set-meta-verano').value),
+            meta_invierno_kwh: parseFloat($('set-meta-invierno').value),
+            meta_auto_clima: $('set-meta-auto').checked,
+          }),
+        });
+        state.config = { ...(state.config || {}), ...res };
+        populateSettingsForm(state.config);
+        showAlert(msgEl, 'Configuración guardada y aplicada.');
+        loadDashboard();
+      } catch (err) {
+        showAlert(msgEl, err.message, true);
+      }
+    });
+
+    // Admin create user
+    $('form-create-user').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = $('create-user-msg');
+      showAlert(msgEl, '');
+      try {
+        await api('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: $('new-user-username').value.trim(),
+            nombre: $('new-user-nombre').value.trim(),
+            password: $('new-user-pass').value,
+            role: $('new-user-role').value,
+          }),
+        });
+        $('form-create-user').reset();
+        showAlert(msgEl, 'Usuario familiar creado correctamente.');
+        loadAdminUsers();
+      } catch (err) {
+        showAlert(msgEl, err.message, true);
+      }
+    });
+
+    // Admin table delegated actions
+    $('users-tbody').addEventListener('click', async (e) => {
+      const resetBtn = e.target.closest('.btn-reset-user');
+      if (resetBtn) {
+        $('reset-user-id').value = resetBtn.dataset.id;
+        $('modal-reset-title').textContent = `Nueva contraseña para ${resetBtn.dataset.name}`;
+        $('reset-new-pass').value = '';
+        showAlert($('reset-pass-msg'), '');
+        $('modal-reset-pass').classList.remove('hidden');
+        return;
+      }
+
+      const delBtn = e.target.closest('.btn-del-user');
+      if (delBtn) {
+        if (!window.confirm(`¿Eliminar el acceso de @${delBtn.dataset.name}?`)) return;
+        try {
+          await api(`/api/users/${delBtn.dataset.id}`, { method: 'DELETE' });
+          loadAdminUsers();
+        } catch (err) {
+          alert(err.message);
+        }
+      }
+    });
+
+    // Reset password modal
+    $('modal-reset-cancel').addEventListener('click', () => {
+      $('modal-reset-pass').classList.add('hidden');
+    });
+
+    $('form-reset-pass').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = $('reset-pass-msg');
+      showAlert(msgEl, '');
+      const uid = $('reset-user-id').value;
+      try {
+        await api(`/api/users/${uid}/password`, {
+          method: 'PUT',
+          body: JSON.stringify({ new_password: $('reset-new-pass').value }),
+        });
+        $('modal-reset-pass').classList.add('hidden');
+        showAlert($('create-user-msg'), 'Contraseña de usuario actualizada.');
+      } catch (err) {
+        showAlert(msgEl, err.message, true);
+      }
+    });
   }
 
-  initSession();
+  async function bootstrapAuthenticatedApp() {
+    const me = await api('/api/me');
+    state.user = me.user;
+    state.config = me.config;
+    state.weather = me.weather;
+
+    showAppView();
+    applyUserToUI();
+    renderWeather(me.weather);
+    setActivePreset('today');
+    await loadDashboard();
+    startAutoRefresh();
+  }
+
+  async function init() {
+    bindEvents();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    try {
+      await bootstrapAuthenticatedApp();
+    } catch {
+      showLoginView();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
 })();
