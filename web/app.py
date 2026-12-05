@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import time
+import urllib.request
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
@@ -47,6 +48,115 @@ MAX_LOGIN_ATTEMPTS = 8
 LOGIN_WINDOW_SECONDS = 600  # 10 minutos
 
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
+
+WEATHER_URL = (
+    "https://api.open-meteo.com/v1/forecast"
+    "?latitude=19.1063&longitude=-96.1063"
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code"
+    "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max"
+    "&timezone=America%2FMexico_City&forecast_days=1"
+)
+WEATHER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
+WEATHER_CACHE_TTL = 1200  # 20 minutos
+
+WMO_WEATHER_MAP = {
+    0: ("Despejado", "☀️"),
+    1: ("Mayormente despejado", "🌤️"),
+    2: ("Parcialmente nublado", "⛅"),
+    3: ("Nublado", "☁️"),
+    45: ("Neblina", "🌫️"),
+    48: ("Niebla", "🌫️"),
+    51: ("Llovizna ligera", "🌦️"),
+    53: ("Llovizna", "🌦️"),
+    55: ("Llovizna intensa", "🌧️"),
+    61: ("Lluvia ligera", "🌧️"),
+    63: ("Lluvia moderada", "🌧️"),
+    65: ("Lluvia fuerte", "⛈️"),
+    80: ("Chubascos", "🌦️"),
+    81: ("Chubascos moderados", "🌧️"),
+    82: ("Chubascos fuertes", "⛈️"),
+    95: ("Tormenta eléctrica", "⛈️"),
+    96: ("Tormenta con granizo", "⛈️"),
+    99: ("Tormenta intensa", "⛈️"),
+}
+
+
+def obtener_clima_boca_del_rio() -> Optional[dict]:
+    ahora = time.time()
+    if WEATHER_CACHE["data"] is not None and (ahora - float(WEATHER_CACHE["ts"])) < WEATHER_CACHE_TTL:
+        return WEATHER_CACHE["data"]  # type: ignore[return-value]
+    try:
+        req = urllib.request.Request(WEATHER_URL, headers={"User-Agent": "SolarWebMonitor/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        cur = raw.get("current", {})
+        daily = raw.get("daily", {})
+        code = int(cur.get("weather_code", 0) or 0)
+        desc, emoji = WMO_WEATHER_MAP.get(code, ("Variable", "🌤️"))
+        clima = {
+            "ciudad": "Boca del Río, Ver.",
+            "temp_actual": round(float(cur.get("temperature_2m", 0.0)), 1),
+            "sensacion_actual": round(float(cur.get("apparent_temperature", 0.0)), 1),
+            "humedad": int(cur.get("relative_humidity_2m", 0) or 0),
+            "temp_max": round(float((daily.get("temperature_2m_max") or [0.0])[0]), 1),
+            "temp_min": round(float((daily.get("temperature_2m_min") or [0.0])[0]), 1),
+            "sensacion_max": round(float((daily.get("apparent_temperature_max") or [0.0])[0]), 1),
+            "descripcion": desc,
+            "emoji": emoji,
+        }
+        WEATHER_CACHE["ts"] = ahora
+        WEATHER_CACHE["data"] = clima
+        return clima
+    except Exception:
+        return WEATHER_CACHE["data"]  # type: ignore[return-value]
+
+
+def calcular_meta_diaria(
+    hoy_local: date,
+    meta_verano: float,
+    meta_invierno: float,
+    auto_clima: bool,
+    clima: Optional[dict],
+) -> dict:
+    # Verano CFE Tarifa 1C en Veracruz: mayo (5) a octubre (10)
+    es_verano = hoy_local.month in (5, 6, 7, 8, 9, 10)
+    temporada = "verano" if es_verano else "invierno"
+
+    if not auto_clima or clima is None:
+        meta = meta_verano if es_verano else meta_invierno
+        motivo = f"{'Verano' if es_verano else 'Invierno'} (fija)"
+        return {"meta_kwh": round(meta, 1), "temporada": temporada, "motivo": motivo}
+
+    t_max = float(clima.get("temp_max", 0.0))
+    st_max = float(clima.get("sensacion_max", 0.0))
+
+    if es_verano:
+        if t_max < 28.0:
+            meta = meta_verano * 0.85
+            motivo = "Verano · Día nublado/fresco"
+        elif t_max >= 33.0 or st_max >= 40.0:
+            meta = meta_verano * 1.15
+            motivo = "Verano · Calor extremo"
+        else:
+            meta = meta_verano
+            motivo = "Verano · Climas 12:00–07:00"
+    else:
+        if t_max < 22.0:
+            meta = meta_invierno * 0.80
+            motivo = "Invierno · Día fresco / Norte"
+        elif t_max < 26.0:
+            meta = meta_invierno
+            motivo = "Invierno · Día templado"
+        elif t_max < 29.0 and st_max < 36.0:
+            ratio = max(0.25, min(0.90, (t_max - 25.0) / 4.0))
+            meta = meta_invierno + (meta_verano - meta_invierno) * ratio
+            motivo = "Invierno · Día cálido"
+        else:
+            meta = meta_verano
+            motivo = "Invierno · Calor fuerte / Surada"
+
+    return {"meta_kwh": round(meta, 1), "temporada": temporada, "motivo": motivo}
+
 
 app = FastAPI(title="Sistema Solar Dual", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -207,7 +317,21 @@ def init_db():
                     cur.execute(
                         """
                         INSERT INTO web_config (clave, valor)
-                        VALUES ('meta_diaria_kwh', '25.0')
+                        VALUES ('meta_verano_kwh', '32.0')
+                        ON CONFLICT (clave) DO NOTHING;
+                        """
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO web_config (clave, valor)
+                        VALUES ('meta_invierno_kwh', '18.0')
+                        ON CONFLICT (clave) DO NOTHING;
+                        """
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO web_config (clave, valor)
+                        VALUES ('meta_auto_clima', 'true')
                         ON CONFLICT (clave) DO NOTHING;
                         """
                     )
@@ -294,7 +418,9 @@ class ResetPasswordPayload(BaseModel):
 
 class SettingsPayload(BaseModel):
     tarifa_mxn_kwh: float = Field(..., gt=0, le=100)
-    meta_diaria_kwh: float = Field(..., gt=0, le=500)
+    meta_verano_kwh: float = Field(..., gt=0, le=500)
+    meta_invierno_kwh: float = Field(..., gt=0, le=500)
+    meta_auto_clima: bool = True
 
 
 # ==========================================
@@ -357,12 +483,24 @@ def api_me(user: dict = Depends(get_current_user)):
     with get_db() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cfg = get_config_map(cur)
+    hoy_local = (datetime.utcnow() - timedelta(hours=6)).date()
+    meta_verano = float(cfg.get("meta_verano_kwh", "32.0"))
+    meta_invierno = float(cfg.get("meta_invierno_kwh", "18.0"))
+    auto_clima = cfg.get("meta_auto_clima", "true").lower() == "true"
+    clima = obtener_clima_boca_del_rio()
+    meta_calc = calcular_meta_diaria(hoy_local, meta_verano, meta_invierno, auto_clima, clima)
     return {
         "user": user,
         "config": {
             "tarifa_mxn_kwh": float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN)),
-            "meta_diaria_kwh": float(cfg.get("meta_diaria_kwh", "25.0")),
+            "meta_diaria_kwh": meta_calc["meta_kwh"],
+            "meta_verano_kwh": meta_verano,
+            "meta_invierno_kwh": meta_invierno,
+            "meta_auto_clima": auto_clima,
+            "temporada": meta_calc["temporada"],
+            "meta_motivo": meta_calc["motivo"],
         },
+        "weather": clima,
     }
 
 
@@ -459,25 +597,34 @@ def api_delete_user(user_id: int, admin: dict = Depends(require_admin)):
 def api_update_settings(body: SettingsPayload, _: dict = Depends(require_admin)):
     with get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO web_config (clave, valor) VALUES ('tarifa_mxn_kwh', %s)
-                ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
-                """,
-                (f"{body.tarifa_mxn_kwh:.2f}",),
-            )
-            cur.execute(
-                """
-                INSERT INTO web_config (clave, valor) VALUES ('meta_diaria_kwh', %s)
-                ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
-                """,
-                (f"{body.meta_diaria_kwh:.1f}",),
-            )
+            pares = [
+                ("tarifa_mxn_kwh", f"{body.tarifa_mxn_kwh:.2f}"),
+                ("meta_verano_kwh", f"{body.meta_verano_kwh:.1f}"),
+                ("meta_invierno_kwh", f"{body.meta_invierno_kwh:.1f}"),
+                ("meta_auto_clima", "true" if body.meta_auto_clima else "false"),
+            ]
+            for clave, valor in pares:
+                cur.execute(
+                    """
+                    INSERT INTO web_config (clave, valor) VALUES (%s, %s)
+                    ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
+                    """,
+                    (clave, valor),
+                )
         conn.commit()
+    hoy_local = (datetime.utcnow() - timedelta(hours=6)).date()
+    clima = obtener_clima_boca_del_rio()
+    meta_calc = calcular_meta_diaria(
+        hoy_local, body.meta_verano_kwh, body.meta_invierno_kwh, body.meta_auto_clima, clima
+    )
     return {
         "ok": True,
         "tarifa_mxn_kwh": round(body.tarifa_mxn_kwh, 2),
-        "meta_diaria_kwh": round(body.meta_diaria_kwh, 1),
+        "meta_verano_kwh": round(body.meta_verano_kwh, 1),
+        "meta_invierno_kwh": round(body.meta_invierno_kwh, 1),
+        "meta_auto_clima": body.meta_auto_clima,
+        "meta_diaria_kwh": meta_calc["meta_kwh"],
+        "meta_motivo": meta_calc["motivo"],
     }
 
 
@@ -517,7 +664,11 @@ def api_solar_dashboard(
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cfg = get_config_map(cur)
             tarifa = float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN))
-            meta_diaria = float(cfg.get("meta_diaria_kwh", "25.0"))
+            meta_verano = float(cfg.get("meta_verano_kwh", "32.0"))
+            meta_invierno = float(cfg.get("meta_invierno_kwh", "18.0"))
+            auto_clima = cfg.get("meta_auto_clima", "true").lower() == "true"
+            clima = obtener_clima_boca_del_rio()
+            meta_calc = calcular_meta_diaria(hoy_local, meta_verano, meta_invierno, auto_clima, clima)
 
             cur.execute(
                 """
@@ -778,8 +929,14 @@ def api_solar_dashboard(
         },
         "config": {
             "tarifa_mxn_kwh": tarifa,
-            "meta_diaria_kwh": meta_diaria,
+            "meta_diaria_kwh": meta_calc["meta_kwh"],
+            "meta_verano_kwh": meta_verano,
+            "meta_invierno_kwh": meta_invierno,
+            "meta_auto_clima": auto_clima,
+            "temporada": meta_calc["temporada"],
+            "meta_motivo": meta_calc["motivo"],
         },
+        "weather": clima,
         "live": live_data,
         "summary": {
             "total_kwh": rango_total_kwh,

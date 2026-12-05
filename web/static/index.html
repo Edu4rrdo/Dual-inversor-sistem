@@ -67,6 +67,9 @@
           <span class="pulse-dot"></span>
           <span id="live-pill-text">Cargando...</span>
         </div>
+        <div id="weather-pill" class="weather-pill hidden" title="">
+          <span id="weather-pill-text">—</span>
+        </div>
         <span id="last-update-text" class="last-update">Última lectura: —</span>
       </div>
 
@@ -142,9 +145,10 @@
               <div id="goal-bar" class="capacity-bar goal" style="width: 0%;"></div>
             </div>
             <div class="kpi-breakdown">
-              <span>Meta: <strong id="kpi-goal-text">25.0 kWh</strong></span>
+              <span>Meta: <strong id="kpi-goal-text">32.0 kWh</strong></span>
               <span>Hoy: <strong id="kpi-today-mxn">$0.00</strong></span>
             </div>
+            <div id="kpi-goal-reason" class="kpi-sub">—</div>
           </article>
 
           <!-- KPI 3: Total del Periodo -->
@@ -331,9 +335,17 @@
                 <input id="cfg-tarifa" type="number" step="0.01" min="0.1" max="100" required />
               </div>
               <div class="field">
-                <label for="cfg-meta">Meta diaria de generación (kWh)</label>
-                <input id="cfg-meta" type="number" step="0.5" min="1" max="500" required />
+                <label for="cfg-meta-verano">Meta de Verano (kWh/día — climas 12:00 a 07:00 hrs)</label>
+                <input id="cfg-meta-verano" type="number" step="0.5" min="1" max="500" required />
               </div>
+              <div class="field">
+                <label for="cfg-meta-invierno">Meta base de Invierno (kWh/día — días frescos/templados)</label>
+                <input id="cfg-meta-invierno" type="number" step="0.5" min="1" max="500" required />
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="cfg-meta-auto" />
+                <span>Ajustar meta automáticamente según la temperatura de Boca del Río</span>
+              </label>
               <div id="settings-msg" class="feedback hidden"></div>
               <button type="submit" class="btn btn-primary">Actualizar Ajustes</button>
             </form>

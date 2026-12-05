@@ -114,7 +114,9 @@
 
     if (isAdmin) {
       $('cfg-tarifa').value = currentConfig.tarifa_mxn_kwh;
-      $('cfg-meta').value = currentConfig.meta_diaria_kwh;
+      $('cfg-meta-verano').value = currentConfig.meta_verano_kwh;
+      $('cfg-meta-invierno').value = currentConfig.meta_invierno_kwh;
+      $('cfg-meta-auto').checked = Boolean(currentConfig.meta_auto_clima);
       loadUsers();
     }
 
@@ -147,8 +149,18 @@
   }
 
   function renderDashboard(data) {
-    const { live, summary, range, config, power_series, daily, monthly } = data;
+    const { live, summary, range, config, weather, power_series, daily, monthly } = data;
     currentConfig = config;
+
+    // Clima en vivo Boca del Río
+    const wPill = $('weather-pill');
+    if (weather) {
+      $('weather-pill-text').textContent = `${weather.emoji} Boca del Río: ${weather.temp_actual}°C (Máx ${weather.temp_max}°C)`;
+      wPill.title = `${weather.descripcion} · Sensación actual: ${weather.sensacion_actual}°C (Máx ${weather.sensacion_max}°C) · Humedad: ${weather.humedad}%`;
+      wPill.classList.remove('hidden');
+    } else {
+      wPill.classList.add('hidden');
+    }
 
     // Estado en vivo
     const pill = $('live-pill');
@@ -173,6 +185,7 @@
       $('kpi-today-kwh').textContent = `${fmtNum(live.hoy_total_kwh, 2)} kWh`;
       $('kpi-goal-text').textContent = `${fmtNum(config.meta_diaria_kwh, 1)} kWh`;
       $('kpi-today-mxn').textContent = fmtMoney(live.hoy_ahorro_mxn);
+      $('kpi-goal-reason').textContent = config.meta_motivo || '';
       const goalPct = Math.min(100, Math.round((live.hoy_total_kwh / config.meta_diaria_kwh) * 100));
       $('goal-bar').style.width = `${goalPct}%`;
 
@@ -543,14 +556,20 @@
     e.preventDefault();
     const msg = $('settings-msg');
     try {
-      await apiFetch('/api/settings', {
+      const resp = await apiFetch('/api/settings', {
         method: 'PUT',
         body: JSON.stringify({
           tarifa_mxn_kwh: parseFloat($('cfg-tarifa').value),
-          meta_diaria_kwh: parseFloat($('cfg-meta').value),
+          meta_verano_kwh: parseFloat($('cfg-meta-verano').value),
+          meta_invierno_kwh: parseFloat($('cfg-meta-invierno').value),
+          meta_auto_clima: $('cfg-meta-auto').checked,
         }),
       });
-      showFeedback(msg, 'Ajustes guardados y aplicados al cálculo de ahorro.', true);
+      showFeedback(
+        msg,
+        `Ajustes guardados. Meta activa hoy: ${fmtNum(resp.meta_diaria_kwh, 1)} kWh (${resp.meta_motivo}).`,
+        true
+      );
       loadDashboard();
     } catch (err) {
       showFeedback(msg, err.message, false);
