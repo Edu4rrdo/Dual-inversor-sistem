@@ -483,7 +483,12 @@
 
     $('goal-ring-pct').textContent = `${Math.round(rawPct)}%`;
     $('hoy-total-kwh').textContent = `${fmtNum(hoyKwh, 2)} kWh`;
-    $('meta-target-kwh').textContent = `de ${fmtNum(metaKwh, 1)} kWh`;
+    const isAutoGoal = Boolean(cfg.meta_auto_clima);
+    if ($('goal-card-title')) $('goal-card-title').textContent = isAutoGoal ? 'Estimado Solar de Hoy' : 'Meta Solar de Hoy';
+    if ($('goal-ring-sublabel')) $('goal-ring-sublabel').textContent = isAutoGoal ? 'estimado' : 'de meta';
+    $('meta-target-kwh').textContent = isAutoGoal
+      ? `de ${fmtNum(metaKwh, 1)} kWh estimados`
+      : `de ${fmtNum(metaKwh, 1)} kWh`;
     $('hoy-ahorro-mxn').textContent = `${fmtMoney(live.hoy_ahorro_mxn)} hoy`;
     $('ayer-total-kwh').textContent = `${fmtNum(live.ayer_total_kwh, 2)} kWh`;
 
