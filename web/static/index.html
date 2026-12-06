@@ -68,6 +68,11 @@
             <span id="weather-temp" class="num">--°C</span>
             <span id="weather-desc">Boca del Río</span>
           </div>
+
+          <div id="uv-pill" class="uv-pill hidden" title="Índice UV en Boca del Río">
+            <span>☀️</span>
+            <span id="uv-pill-text" class="num">UV --</span>
+          </div>
         </div>
 
         <nav class="nav-tabs" aria-label="Secciones">
@@ -203,6 +208,58 @@
               <span id="meta-reason-line">Calculando meta diaria...</span>
             </div>
           </article>
+        </section>
+
+        <!-- AC Runtime Estimator (Real-time + Historical) -->
+        <section class="card ac-card" id="ac-section">
+          <div class="card-header">
+            <div>
+              <div class="card-eyebrow">Autonomía de climas</div>
+              <h2 class="card-title">Tiempo Disponible para Aires Acondicionados</h2>
+              <p class="card-subtitle">Energía generada hoy y proyección de cierre basada en días anteriores y radiación UV.</p>
+            </div>
+            <span id="ac-live-status" class="status-pill">Calculando...</span>
+          </div>
+
+          <div class="ac-grid">
+            <div class="ac-box ac-one">
+              <div class="ac-box-head">
+                <span class="ac-box-title">❄️ 1 Clima</span>
+                <span class="ac-box-rate num">1.5 T (~0.95 kW) / 2 T (~1.25 kW)</span>
+              </div>
+              <div class="ac-hours-row">
+                <span id="ac-one-now" class="ac-hours-big num">0h 00m</span>
+                <span id="ac-one-2t-now" class="ac-hours-sub num">cubiertos hoy (2 T: 0h 00m)</span>
+              </div>
+              <div class="ac-bar-track">
+                <div id="ac-one-bar" class="ac-bar-fill" style="width: 0%"></div>
+              </div>
+              <div id="ac-one-est" class="ac-est-line num">Estimado del día: --</div>
+            </div>
+
+            <div class="ac-box ac-two">
+              <div class="ac-box-head">
+                <span class="ac-box-title">❄️❄️ 2 Climas Juntos</span>
+                <span class="ac-box-rate num">1.5 T + 2 T (~2.20 kW)</span>
+              </div>
+              <div class="ac-hours-row">
+                <span id="ac-two-now" class="ac-hours-big num">0h 00m</span>
+                <span id="ac-two-sub" class="ac-hours-sub num">cubiertos hoy con lo generado</span>
+              </div>
+              <div class="ac-bar-track">
+                <div id="ac-two-bar" class="ac-bar-fill amber" style="width: 0%"></div>
+              </div>
+              <div id="ac-two-est" class="ac-est-line num">Estimado del día: --</div>
+            </div>
+          </div>
+
+          <div class="ac-footer">
+            <div>
+              <strong id="ac-proj-kwh" class="num">Cierre estimado hoy: -- kWh</strong>
+              <span id="ac-proj-method">· --</span>
+            </div>
+            <div id="ac-hist-ref" class="num">Histórico: --</div>
+          </div>
         </section>
 
         <!-- Clean 3-Card Summary Strip -->
@@ -444,8 +501,8 @@
               <label class="checkbox-card">
                 <input id="set-meta-auto" type="checkbox" />
                 <div>
-                  <div class="checkbox-title">Ajuste automático por clima (Boca del Río)</div>
-                  <div class="checkbox-desc">Adapta la meta diaria según temperatura y sensación térmica para uso de climas.</div>
+                  <div class="checkbox-title">Ajuste automático por clima y rayos UV (Boca del Río)</div>
+                  <div class="checkbox-desc">Adapta la meta diaria según temperatura, sensación térmica e índice UV para uso de climas.</div>
                 </div>
               </label>
 

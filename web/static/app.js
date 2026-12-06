@@ -66,6 +66,13 @@
     return `${fmtInt(n)} W`;
   }
 
+  function fmtHours(hoursVal) {
+    const totalMins = Math.max(0, Math.round(Number(hoursVal || 0) * 60));
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
   function fmtRelativeSeconds(sec) {
     if (sec === null || sec === undefined) return 'Sin datos';
     if (sec < 90) return 'Hace un momento';
@@ -250,6 +257,7 @@
 
       renderWeather(data.weather);
       renderLiveAndGoal(data);
+      renderAcEstimator(data.ac_estimator, data.weather);
       renderSummaryKpis(data);
       renderPowerChart(data.power_series);
       renderEnergyChart(data);
@@ -270,14 +278,54 @@
 
   function renderWeather(weather) {
     const pill = $('weather-pill');
+    const uvPill = $('uv-pill');
     if (!weather) {
       pill.classList.add('hidden');
+      if (uvPill) uvPill.classList.add('hidden');
       return;
     }
     pill.classList.remove('hidden');
     $('weather-emoji').textContent = weather.emoji || '🌤️';
     $('weather-temp').textContent = `${Math.round(weather.temp_actual)}°C`;
     $('weather-desc').textContent = `${weather.ciudad || 'Boca del Río'} · ${weather.descripcion || ''}`;
+
+    if (uvPill) {
+      const uvMax = Number(weather.uv_max ?? 0);
+      const uvNow = Number(weather.uv_actual ?? 0);
+      const uvLabel = weather.uv_nivel_max || 'Bajo';
+      const uvClass = weather.uv_clase_max || 'low';
+      uvPill.className = `uv-pill ${uvClass}`;
+      $('uv-pill-text').textContent = `UV ${fmtNum(uvNow, 1)} · Máx ${fmtNum(uvMax, 1)} (${uvLabel})`;
+    }
+  }
+
+  function renderAcEstimator(ac, weather) {
+    if (!ac) return;
+    const badge = $('ac-live-status');
+    badge.className = 'status-pill';
+    if (ac.live_level === 'both') {
+      badge.classList.add('live');
+    } else if (ac.live_level === 'one' || ac.live_level === 'partial') {
+      badge.classList.add('warn');
+    } else {
+      badge.classList.add('night');
+    }
+    badge.textContent = ac.live_status || 'Calculando...';
+
+    $('ac-one-now').textContent = fmtHours(ac.actual_1_5t_h);
+    $('ac-one-2t-now').textContent = `cubiertos hoy (2 T: ${fmtHours(ac.actual_2t_h)})`;
+    $('ac-one-bar').style.width = `${Math.min(100, (Number(ac.est_1_5t_h || 0) / 19) * 100).toFixed(1)}%`;
+    $('ac-one-est').textContent = `Estimado del día: ${fmtHours(ac.est_1_5t_h)} (1.5 T) · ${fmtHours(ac.est_2t_h)} (2 T)`;
+
+    $('ac-two-now').textContent = fmtHours(ac.actual_both_h);
+    $('ac-two-sub').textContent = 'cubiertos hoy con lo generado';
+    $('ac-two-bar').style.width = `${Math.min(100, (Number(ac.est_both_h || 0) / 19) * 100).toFixed(1)}%`;
+    $('ac-two-est').textContent = `Estimado del día: ${fmtHours(ac.est_both_h)} juntos`;
+
+    $('ac-proj-kwh').textContent = `Cierre estimado hoy: ${fmtNum(ac.estimado_hoy_kwh, 1)} kWh`;
+    $('ac-proj-method').textContent = ` · ${ac.metodo || ''}`;
+    const uvText = weather ? ` · UV máx ${fmtNum(weather.uv_max, 1)} (${weather.uv_nivel_max || ''})` : '';
+    $('ac-hist-ref').textContent = `Base ${ac.dias_hist || 0} días: ${fmtNum(ac.avg_hist_kwh, 1)} kWh/día (~${fmtHours(ac.hist_both_h)} con 2 climas)${uvText}`;
   }
 
   function renderLiveAndGoal(data) {

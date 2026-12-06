@@ -41,6 +41,9 @@ SESSION_COOKIE_NAME = "solar_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 días
 PBKDF2_ITERATIONS = 310_000
 CO2_KG_PER_KWH = 0.438  # Factor de emisión promedio red eléctrica México
+AC_1_5T_KW = 0.95
+AC_2T_KW = 1.25
+AC_BOTH_KW = 2.20
 
 # Rate limit anti-fuerza bruta en memoria: {ip: [timestamps_de_fallos]}
 LOGIN_FAILURES: Dict[str, List[float]] = {}
@@ -52,8 +55,8 @@ USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
 WEATHER_URL = (
     "https://api.open-meteo.com/v1/forecast"
     "?latitude=19.1063&longitude=-96.1063"
-    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code"
-    "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max"
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,uv_index"
+    "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,uv_index_max"
     "&timezone=America%2FMexico_City&forecast_days=1"
 )
 WEATHER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
@@ -81,6 +84,18 @@ WMO_WEATHER_MAP = {
 }
 
 
+def clasificar_uv(uv: float) -> tuple[str, str]:
+    if uv < 3.0:
+        return ("Bajo", "low")
+    if uv < 6.0:
+        return ("Moderado", "moderate")
+    if uv < 8.0:
+        return ("Alto", "high")
+    if uv < 11.0:
+        return ("Muy alto", "very-high")
+    return ("Extremo", "extreme")
+
+
 def obtener_clima_boca_del_rio() -> Optional[dict]:
     ahora = time.time()
     if WEATHER_CACHE["data"] is not None and (ahora - float(WEATHER_CACHE["ts"])) < WEATHER_CACHE_TTL:
@@ -93,6 +108,10 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
         daily = raw.get("daily", {})
         code = int(cur.get("weather_code", 0) or 0)
         desc, emoji = WMO_WEATHER_MAP.get(code, ("Variable", "🌤️"))
+        uv_actual = round(float(cur.get("uv_index") or 0.0), 1)
+        uv_max = round(float((daily.get("uv_index_max") or [0.0])[0] or 0.0), 1)
+        uv_nivel_actual, _ = clasificar_uv(uv_actual)
+        uv_nivel_max, uv_clase_max = clasificar_uv(uv_max)
         clima = {
             "ciudad": "Boca del Río, Ver.",
             "temp_actual": round(float(cur.get("temperature_2m", 0.0)), 1),
@@ -101,6 +120,11 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
             "temp_max": round(float((daily.get("temperature_2m_max") or [0.0])[0]), 1),
             "temp_min": round(float((daily.get("temperature_2m_min") or [0.0])[0]), 1),
             "sensacion_max": round(float((daily.get("apparent_temperature_max") or [0.0])[0]), 1),
+            "uv_actual": uv_actual,
+            "uv_max": uv_max,
+            "uv_nivel_actual": uv_nivel_actual,
+            "uv_nivel_max": uv_nivel_max,
+            "uv_clase_max": uv_clase_max,
             "descripcion": desc,
             "emoji": emoji,
         }
@@ -125,10 +149,12 @@ def calcular_meta_diaria(
     if not auto_clima or clima is None:
         meta = meta_verano if es_verano else meta_invierno
         motivo = f"{'Verano' if es_verano else 'Invierno'} (fija)"
-        return {"meta_kwh": round(meta, 1), "temporada": temporada, "motivo": motivo}
+        return {"meta_kwh": round(meta, 1), "temporada": temporada, "motivo": motivo, "uv_factor_pct": 0}
 
     t_max = float(clima.get("temp_max", 0.0))
     st_max = float(clima.get("sensacion_max", 0.0))
+    uv_max = float(clima.get("uv_max") or 0.0)
+    uv_label = str(clima.get("uv_nivel_max") or clasificar_uv(uv_max)[0])
 
     if es_verano:
         if t_max < 28.0:
@@ -155,7 +181,117 @@ def calcular_meta_diaria(
             meta = meta_verano
             motivo = "Invierno · Calor fuerte / Surada"
 
-    return {"meta_kwh": round(meta, 1), "temporada": temporada, "motivo": motivo}
+    if uv_max >= 9.0:
+        uv_mult = 1.10
+    elif uv_max >= 7.0:
+        uv_mult = 1.05
+    elif uv_max < 4.5:
+        uv_mult = 0.88
+    else:
+        uv_mult = 1.00
+
+    meta = max(8.0, min(42.0, meta * uv_mult))
+    uv_factor_pct = round((uv_mult - 1.0) * 100)
+    motivo = f"{motivo} · UV máx {uv_max:.1f} ({uv_label})"
+
+    return {
+        "meta_kwh": round(meta, 1),
+        "temporada": temporada,
+        "motivo": motivo,
+        "uv_factor_pct": uv_factor_pct,
+    }
+
+
+def calcular_estimado_climas(
+    hoy_kwh: float,
+    live_total_w: float,
+    ahora_local: datetime,
+    hist_rows: List[dict],
+    clima: Optional[dict],
+    meta_kwh: float,
+) -> dict:
+    actual_1_5t_h = round(hoy_kwh / AC_1_5T_KW, 1)
+    actual_2t_h = round(hoy_kwh / AC_2T_KW, 1)
+    actual_both_h = round(hoy_kwh / AC_BOTH_KW, 1)
+
+    live_w = float(live_total_w or 0.0)
+    if live_w >= AC_BOTH_KW * 1000:
+        live_level = "both"
+        live_status = f"Cubre 2 climas en vivo ({int(round(live_w))} W)"
+    elif live_w >= AC_1_5T_KW * 1000:
+        live_level = "one"
+        live_status = f"Cubre 1 clima en vivo ({int(round(live_w))} W)"
+    elif live_w > 0:
+        live_level = "partial"
+        live_status = f"Apoyo solar parcial ({int(round(live_w))} W)"
+    else:
+        live_level = "night"
+        live_status = "Sin sol activo (modo nocturno)"
+
+    dias_hist = len(hist_rows)
+    if dias_hist > 0:
+        avg_hist_kwh = round(sum(float(r["day_total"] or 0.0) for r in hist_rows) / dias_hist, 2)
+        avg_at_time = sum(float(r["kwh_at_time"] or 0.0) for r in hist_rows) / dias_hist
+    else:
+        avg_hist_kwh = round(meta_kwh, 2)
+        avg_at_time = 0.0
+
+    if dias_hist > 0 and avg_hist_kwh > 0:
+        fraccion_esperada = max(0.0, min(1.0, avg_at_time / avg_hist_kwh))
+    else:
+        h_dec = ahora_local.hour + (ahora_local.minute / 60.0)
+        fraccion_esperada = max(0.0, min(1.0, (h_dec - 6.5) / 11.5))
+
+    uv_max = float((clima or {}).get("uv_max") or 0.0)
+    if clima is not None:
+        if uv_max >= 9.0:
+            uv_adj = 1.08
+        elif uv_max >= 7.0:
+            uv_adj = 1.04
+        elif uv_max < 4.5:
+            uv_adj = 0.88
+        else:
+            uv_adj = 1.00
+    else:
+        uv_adj = 1.00
+
+    hora = ahora_local.hour
+    if hora >= 19 or fraccion_esperada >= 0.98:
+        est_kwh = hoy_kwh
+        metodo = "Cierre del día solar"
+    elif 9 <= hora <= 18 and 0.12 <= fraccion_esperada < 0.98:
+        ritmo_hoy = hoy_kwh / fraccion_esperada
+        w_ritmo = min(0.85, max(0.30, fraccion_esperada))
+        est_kwh = w_ritmo * ritmo_hoy + (1.0 - w_ritmo) * (avg_hist_kwh * uv_adj)
+        metodo = f"Ritmo de hoy + últimos {dias_hist} días" if dias_hist > 0 else "Ritmo de generación de hoy"
+    else:
+        est_kwh = avg_hist_kwh * uv_adj
+        metodo = f"Promedio últimos {dias_hist} días + UV" if dias_hist > 0 else "Estimado por meta solar"
+
+    est_kwh = round(min(45.0, max(hoy_kwh, est_kwh)), 1)
+
+    return {
+        "actual_1_5t_h": actual_1_5t_h,
+        "actual_2t_h": actual_2t_h,
+        "actual_both_h": actual_both_h,
+        "est_1_5t_h": round(est_kwh / AC_1_5T_KW, 1),
+        "est_2t_h": round(est_kwh / AC_2T_KW, 1),
+        "est_both_h": round(est_kwh / AC_BOTH_KW, 1),
+        "estimado_hoy_kwh": est_kwh,
+        "live_level": live_level,
+        "live_status": live_status,
+        "dias_hist": dias_hist,
+        "avg_hist_kwh": avg_hist_kwh,
+        "hist_1_5t_h": round(avg_hist_kwh / AC_1_5T_KW, 1),
+        "hist_both_h": round(avg_hist_kwh / AC_BOTH_KW, 1),
+        "fraccion_esperada_pct": round(fraccion_esperada * 100),
+        "metodo": metodo,
+        "rates_kw": {
+            "ac_1_5t": AC_1_5T_KW,
+            "ac_2t": AC_2T_KW,
+            "ac_both": AC_BOTH_KW,
+        },
+    }
 
 
 app = FastAPI(title="Sistema Solar Dual", docs_url=None, redoc_url=None, openapi_url=None)
@@ -698,6 +834,8 @@ def api_solar_dashboard(
             hoy_utc_ini = datetime(hoy_local.year, hoy_local.month, hoy_local.day) + timedelta(hours=6)
             hoy_utc_fin = hoy_utc_ini + timedelta(days=1)
             ayer_utc_ini = hoy_utc_ini - timedelta(days=1)
+            hist_utc_ini = hoy_utc_ini - timedelta(days=30)
+            ahora_local = datetime.utcnow() - timedelta(hours=6)
 
             cur.execute(
                 """
@@ -861,6 +999,22 @@ def api_solar_dashboard(
             )
             all_time_kwh = round(float(cur.fetchone()["all_time_kwh"] or 0.0), 2)
 
+            cur.execute(
+                """
+                SELECT
+                    DATE(timestamp - interval '6 hours') AS dia,
+                    COALESCE(MAX(total_kwh_hoy), 0) AS day_total,
+                    COALESCE(MAX(CASE WHEN (timestamp - interval '6 hours')::time <= %s::time THEN total_kwh_hoy ELSE 0 END), 0) AS kwh_at_time
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s
+                GROUP BY DATE(timestamp - interval '6 hours')
+                HAVING MAX(total_kwh_hoy) > 1.0
+                ORDER BY dia DESC;
+                """,
+                (ahora_local.strftime("%H:%M:%S"), hist_utc_ini, hoy_utc_ini),
+            )
+            hist_rows = cur.fetchall()
+
     live_data = None
     if latest:
         seg_atras = int(latest["segundos_atras"] or 0)
@@ -935,8 +1089,17 @@ def api_solar_dashboard(
             "meta_auto_clima": auto_clima,
             "temporada": meta_calc["temporada"],
             "meta_motivo": meta_calc["motivo"],
+            "uv_factor_pct": meta_calc.get("uv_factor_pct", 0),
         },
         "weather": clima,
+        "ac_estimator": calcular_estimado_climas(
+            float(hoy_stats["total_kwh"] or 0.0),
+            float(latest["total_w"] or 0.0) if latest else 0.0,
+            ahora_local,
+            hist_rows,
+            clima,
+            meta_calc["meta_kwh"],
+        ),
         "live": live_data,
         "summary": {
             "total_kwh": rango_total_kwh,
