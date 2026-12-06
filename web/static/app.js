@@ -173,8 +173,16 @@
   }
 
   // ==================== DATE RANGES ====================
+  function localTodayIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
   function computePresetDates(preset) {
-    const todayStr = state.dashboard?.range?.today_local || new Date().toISOString().slice(0, 10);
+    const todayStr = state.dashboard?.range?.today_local || localTodayIso();
     const [y, m, d] = todayStr.split('-').map(Number);
     const today = new Date(Date.UTC(y, m - 1, d));
 
@@ -218,16 +226,22 @@
   // ==================== DASHBOARD RENDER ====================
   async function loadDashboard() {
     const params = new URLSearchParams();
-    if (state.startDate) params.set('start', state.startDate);
-    if (state.endDate) params.set('end', state.endDate);
+    if (state.rangePreset !== 'today') {
+      if (state.startDate) params.set('start', state.startDate);
+      if (state.endDate) params.set('end', state.endDate);
+    }
 
     try {
-      const data = await api(`/api/solar/dashboard?${params.toString()}`);
+      const query = params.toString();
+      const data = await api(query ? `/api/solar/dashboard?${query}` : '/api/solar/dashboard');
       state.dashboard = data;
       state.config = data.config;
       state.weather = data.weather;
 
-      if (!state.startDate || !state.endDate) {
+      if (state.rangePreset === 'today') {
+        state.startDate = data.range.today_local;
+        state.endDate = data.range.today_local;
+      } else if (!state.startDate || !state.endDate) {
         state.startDate = data.range.start;
         state.endDate = data.range.end;
       }
@@ -923,7 +937,12 @@
     showAppView();
     applyUserToUI();
     renderWeather(me.weather);
-    setActivePreset('today');
+    state.rangePreset = 'today';
+    state.startDate = null;
+    state.endDate = null;
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.range === 'today');
+    });
     await loadDashboard();
     startAutoRefresh();
   }

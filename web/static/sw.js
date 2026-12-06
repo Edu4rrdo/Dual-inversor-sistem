@@ -1,4 +1,4 @@
-const CACHE_NAME = 'solar-ui-v3';
+const CACHE_NAME = 'solar-ui-v4';
 const STATIC_ASSETS = [
   '/',
   '/static/styles.css',
