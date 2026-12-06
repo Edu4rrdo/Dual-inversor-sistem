@@ -372,10 +372,12 @@
       $('ac-sel-now-sub').textContent = 'agrega climas arriba para calcular';
       $('ac-sel-now-bar').style.width = '0%';
       $('ac-sel-now-note').textContent = `Producción acumulada hoy: ${fmtNum(hoyKwh, 2)} kWh`;
-      $('ac-sel-est').textContent = pred ? fmtHours(pred.uso_esperado_h) : '0h 00m';
-      $('ac-sel-est-sub').textContent = pred ? `${pred.nivel_calor} (elige climas arriba)` : 'sin consumo seleccionado';
+      $('ac-sel-est').textContent = '0h 00m';
+      $('ac-sel-est-sub').textContent = 'sin climas seleccionados';
       $('ac-sel-est-bar').style.width = '0%';
-      $('ac-sel-hist-hours').textContent = 'Selecciona 1 o más climas arriba';
+      $('ac-sel-hist-hours').textContent = pred
+        ? `Uso esperado por clima/UV: ${fmtHours(pred.uso_esperado_h)} (${pred.nivel_calor})`
+        : 'Selecciona 1 o más climas arriba';
     } else {
       const hoyKwAdj = totalKw * hoyLoadFactor;
       const nowHours = hoyKwh / hoyKwAdj;
@@ -409,16 +411,16 @@
       const coveredHours = solarEstKwh / predKw;
       const coverPct = kwhUsoPred > 0 ? Math.round((solarEstKwh / kwhUsoPred) * 100) : 0;
 
-      $('ac-sel-est').textContent = fmtHours(predHours);
-      $('ac-sel-est-sub').textContent = `${pred?.nivel_calor || 'Demanda estimada'} · consume ~${fmtNum(kwhUsoPred, 1)} kWh (${fmtNum(predKw, 2)} kW)`;
+      $('ac-sel-est').textContent = fmtHours(coveredHours);
+      $('ac-sel-est-sub').textContent = `cubiertos con ${fmtNum(solarEstKwh, 1)} kWh (${fmtNum(predKw, 2)} kW por calor/UV)`;
       $('ac-sel-est-bar').style.width = `${Math.min(100, coverPct)}%`;
 
       if (coverPct >= 100) {
         const excedente = solarEstKwh - kwhUsoPred;
-        $('ac-sel-hist-hours').textContent = `Solar estimado (${fmtNum(solarEstKwh, 1)} kWh) cubre 100% del uso y sobran +${fmtNum(excedente, 1)} kWh`;
+        $('ac-sel-hist-hours').textContent = `Uso esperado (${pred?.nivel_calor || 'clima/UV'}): ${fmtHours(predHours)} · Cubres 100% (+${fmtNum(excedente, 1)} kWh extra)`;
       } else {
         const horasRed = Math.max(0, predHours - coveredHours);
-        $('ac-sel-hist-hours').textContent = `Solar (${fmtNum(solarEstKwh, 1)} kWh) cubre ${fmtHours(coveredHours)} (${coverPct}%) · ~${fmtHours(horasRed)} de red CFE`;
+        $('ac-sel-hist-hours').textContent = `Uso esperado (${pred?.nivel_calor || 'clima/UV'}): ${fmtHours(predHours)} (~${fmtNum(kwhUsoPred, 1)} kWh) · Cubres ${coverPct}% (~${fmtHours(horasRed)} CFE)`;
       }
     }
 
