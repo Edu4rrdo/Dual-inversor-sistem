@@ -98,28 +98,17 @@
     </header>
 
     <main class="main-container">
-      <!-- Filter Bar (Panel & Historial) -->
-      <div id="date-toolbar" class="filter-bar">
-        <div class="preset-group">
-          <button class="preset-btn active" data-range="today" type="button">Hoy</button>
-          <button class="preset-btn" data-range="yesterday" type="button">Ayer</button>
-          <button class="preset-btn" data-range="7d" type="button">7 días</button>
-          <button class="preset-btn" data-range="30d" type="button">30 días</button>
-          <button class="preset-btn" data-range="month" type="button">Este mes</button>
-          <button class="preset-btn" data-range="all" type="button">Todo</button>
-        </div>
-
-        <div class="custom-range">
-          <input id="date-start" class="date-input" type="date" aria-label="Fecha inicial" />
-          <span class="sync-note">a</span>
-          <input id="date-end" class="date-input" type="date" aria-label="Fecha final" />
-          <button id="btn-apply-range" class="btn btn-outline btn-sm" type="button">Aplicar</button>
-          <span id="last-update-label" class="sync-note num"></span>
-        </div>
-      </div>
-
       <!-- ==================== TAB: PANEL SOLAR ==================== -->
       <div id="tab-panel">
+        <!-- ZONA 1: EN VIVO Y HOY (FIJA, NO CAMBIA CON EL RANGO) -->
+        <div class="section-banner">
+          <div>
+            <h1 class="section-heading">☀️ En Vivo y Hoy</h1>
+            <p class="section-sub">Lectura actual de la planta, curva solar del día y autonomía de climas.</p>
+          </div>
+          <span id="last-update-label" class="sync-note num"></span>
+        </div>
+
         <!-- Hero Visual Grid -->
         <section class="hero-grid">
           <!-- Hero Left: Live Power Gauge -->
@@ -199,6 +188,7 @@
                 <div id="hoy-ahorro-mxn" class="goal-savings num">$0 MXN hoy</div>
                 <div class="goal-meta-row">
                   <span id="hoy-solar-window">Sol: --:-- – --:--</span>
+                  <span id="hoy-peak-inline" class="num">Pico hoy: -- W</span>
                   <span>Ayer: <strong id="ayer-total-kwh" class="num">0.00 kWh</strong></span>
                 </div>
               </div>
@@ -209,6 +199,24 @@
             </div>
           </article>
         </section>
+
+        <!-- Dedicated Today 5-min Curve (Zone 1) -->
+        <article class="card" style="margin-bottom:22px;">
+          <div class="card-header">
+            <div>
+              <div class="card-eyebrow">Generación de hoy</div>
+              <h2 class="card-title">Curva Solar de Hoy <span id="today-curve-meta" class="badge-soft slate num">Cada 5 min</span></h2>
+            </div>
+            <div class="chart-legend-inline">
+              <span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
+              <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
+              <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>
+            </div>
+          </div>
+          <div class="chart-box chart-box-md">
+            <canvas id="chart-today-power"></canvas>
+          </div>
+        </article>
 
         <!-- AC Runtime Estimator (Interactive by Quantity & Tonnage) -->
         <section class="card ac-card" id="ac-section">
@@ -300,147 +308,190 @@
           </div>
         </section>
 
-        <!-- Clean 3-Card Summary Strip -->
-        <section class="kpi-strip">
-          <article class="kpi-card">
-            <div class="kpi-icon amber">⚡</div>
-            <div class="kpi-body">
-              <div class="kpi-label">Producción del Rango</div>
-              <div id="sum-total-kwh" class="kpi-value num">0.00 kWh</div>
-              <div id="sum-daily-avg" class="kpi-sub num">Promedio: 0.00 kWh/día</div>
-            </div>
-          </article>
+        <hr class="section-divider" />
 
-          <article class="kpi-card">
-            <div class="kpi-icon emerald">💰</div>
-            <div class="kpi-body">
-              <div class="kpi-label">Ahorro Estimado CFE</div>
-              <div id="sum-ahorro-mxn" class="kpi-value num">$0 MXN</div>
-              <div id="sum-tarifa-note" class="kpi-sub num">Tarifa $4.69/kWh</div>
-            </div>
-          </article>
-
-          <article class="kpi-card">
-            <div class="kpi-icon sky">🌿</div>
-            <div class="kpi-body">
-              <div class="kpi-label">CO₂ Evitado</div>
-              <div id="sum-co2-kg" class="kpi-value num">0 kg</div>
-              <div id="sum-all-time-kwh" class="kpi-sub num">Histórico: 0 kWh</div>
-            </div>
-          </article>
-        </section>
-
-        <!-- Main Charts & Visual Breakdown -->
-        <div class="section-stack">
-          <article class="card">
-            <div class="card-header">
+        <!-- ==================== ZONA 2: MONITOR POR RANGO DE FECHAS ==================== -->
+        <section id="range-monitor-section">
+          <article class="card range-control-card">
+            <div class="range-top-row">
               <div>
-                <div class="card-eyebrow">Comportamiento eléctrico</div>
-                <h2 class="card-title">Curva de Potencia <span id="power-granularity-badge" class="badge-soft slate">5 min</span></h2>
+                <div class="card-eyebrow">Monitor por lapso de tiempo</div>
+                <h2 class="section-heading">📊 Análisis del Rango Seleccionado</h2>
+                <p class="section-sub">Todo lo que aparece debajo de este bloque se calcula únicamente para el lapso que elijas.</p>
               </div>
-              <div class="chart-legend-inline">
-                <span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
-                <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
-                <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>
-              </div>
+              <span id="range-active-badge" class="badge-soft amber num">Últimos 7 días</span>
             </div>
-            <div class="chart-box chart-box-lg">
-              <canvas id="chart-power"></canvas>
+
+            <div class="filter-bar">
+              <div class="preset-group">
+                <button class="preset-btn" data-range="today" type="button">Hoy</button>
+                <button class="preset-btn" data-range="yesterday" type="button">Ayer</button>
+                <button class="preset-btn active" data-range="7d" type="button">7 días</button>
+                <button class="preset-btn" data-range="30d" type="button">30 días</button>
+                <button class="preset-btn" data-range="month" type="button">Este mes</button>
+                <button class="preset-btn" data-range="all" type="button">Todo</button>
+              </div>
+
+              <div class="custom-range">
+                <input id="date-start" class="date-input" type="date" aria-label="Fecha inicial" />
+                <span class="sync-note">a</span>
+                <input id="date-end" class="date-input" type="date" aria-label="Fecha final" />
+                <button id="btn-apply-range" class="btn btn-primary btn-sm" type="button">Aplicar lapso</button>
+              </div>
             </div>
           </article>
 
-          <article class="card">
-            <div class="card-header">
-              <div>
-                <div class="card-eyebrow">Acumulado</div>
-                <h2 class="card-title">Energía Producida</h2>
-                <p id="energy-subtitle" class="card-subtitle">Distribución por día (kWh)</p>
-              </div>
-              <div class="seg-switch" role="group" aria-label="Modo de energía">
-                <button id="energy-mode-daily" class="seg-btn active" type="button">Por día</button>
-                <button id="energy-mode-monthly" class="seg-btn" type="button">Por mes</button>
-              </div>
-            </div>
-            <div class="chart-box">
-              <canvas id="chart-energy"></canvas>
-            </div>
-          </article>
-
-          <section class="bottom-grid">
-            <article class="card">
-              <div class="card-header">
-                <div>
-                  <div class="card-eyebrow">Contribución</div>
-                  <h2 class="card-title">Reparto por Inversor</h2>
-                </div>
-              </div>
-              <div class="share-layout">
-                <div class="donut-box">
-                  <canvas id="chart-share"></canvas>
-                  <div class="donut-center">
-                    <span id="share-center-kwh" class="donut-center-val num">0 kWh</span>
-                    <span class="donut-center-lbl">Total</span>
-                  </div>
-                </div>
-                <div class="share-bars">
-                  <div>
-                    <div class="share-row-head">
-                      <span><strong>Growatt</strong> <span id="share-g-pct" class="num">(0%)</span></span>
-                      <strong id="share-g-kwh" class="num">0 kWh</strong>
-                    </div>
-                    <div class="share-track">
-                      <div id="share-bar-g" class="share-fill-g" style="width: 0%"></div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div class="share-row-head">
-                      <span><strong>Solis</strong> <span id="share-s-pct" class="num">(0%)</span></span>
-                      <strong id="share-s-kwh" class="num">0 kWh</strong>
-                    </div>
-                    <div class="share-track">
-                      <div id="share-bar-s" class="share-fill-s" style="width: 0%"></div>
-                    </div>
-                  </div>
-                </div>
+          <!-- 4-Card Range KPI Strip (Wh, Watts, CFE Savings, Solar Hours/CO2) -->
+          <section class="kpi-strip-4">
+            <article class="kpi-card">
+              <div class="kpi-icon amber">⚡</div>
+              <div class="kpi-body">
+                <div class="kpi-label">Energía del Lapso</div>
+                <div id="sum-total-kwh" class="kpi-value num">0.00 kWh</div>
+                <div id="sum-daily-avg" class="kpi-sub num">0 Wh · Prom: 0 kWh/día</div>
               </div>
             </article>
 
-            <article class="card">
-              <div class="card-header">
-                <div>
-                  <div class="card-eyebrow">Resumen destacado</div>
-                  <h2 class="card-title">Récords y Datos Clave</h2>
-                </div>
+            <article class="kpi-card">
+              <div class="kpi-icon sky">🔆</div>
+              <div class="kpi-body">
+                <div class="kpi-label">Potencia del Lapso (W)</div>
+                <div id="sum-peak-w" class="kpi-value num">0 W máx</div>
+                <div id="sum-avg-w" class="kpi-sub num">Prom. solar: 0 W</div>
               </div>
-              <div class="records-mosaic">
-                <div class="record-tile amber">
-                  <div class="record-tile-label">Mejor Día del Rango</div>
-                  <div id="rec-best-day-kwh" class="record-tile-val num">-- kWh</div>
-                  <div id="rec-best-day-date" class="record-tile-sub">Sin datos</div>
-                </div>
+            </article>
 
-                <div class="record-tile sky">
-                  <div class="record-tile-label">Pico Máximo del Rango</div>
-                  <div id="rec-peak-w" class="record-tile-val num">-- W</div>
-                  <div id="rec-peak-detail" class="record-tile-sub">--</div>
-                </div>
+            <article class="kpi-card">
+              <div class="kpi-icon emerald">💰</div>
+              <div class="kpi-body">
+                <div class="kpi-label">Ahorro CFE del Lapso</div>
+                <div id="sum-ahorro-mxn" class="kpi-value num">$0 MXN</div>
+                <div id="sum-tarifa-note" class="kpi-sub num">Tarifa $4.69/kWh</div>
+              </div>
+            </article>
 
-                <div class="record-tile emerald">
-                  <div class="record-tile-label">Pico Solar de Hoy</div>
-                  <div id="rec-today-peak-w" class="record-tile-val num">-- W</div>
-                  <div id="rec-today-muestras" class="record-tile-sub">0 lecturas hoy</div>
-                </div>
-
-                <div class="record-tile">
-                  <div class="record-tile-label">Base de Datos</div>
-                  <div id="rec-db-rows" class="record-tile-val num">0</div>
-                  <div id="rec-db-range" class="record-tile-sub">Registros almacenados</div>
-                </div>
+            <article class="kpi-card">
+              <div class="kpi-icon sky">🌿</div>
+              <div class="kpi-body">
+                <div class="kpi-label">CO₂ Evitado y Sol</div>
+                <div id="sum-co2-kg" class="kpi-value num">0 kg</div>
+                <div id="sum-solar-hours" class="kpi-sub num">0 h solares activas</div>
               </div>
             </article>
           </section>
-        </div>
+
+          <!-- Range Charts & Breakdown -->
+          <div class="section-stack">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-eyebrow">Watts en el lapso seleccionado</div>
+                  <h2 class="card-title">Curva de Potencia del Lapso <span id="power-granularity-badge" class="badge-soft slate">Por hora</span></h2>
+                </div>
+                <div class="chart-legend-inline">
+                  <span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
+                  <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
+                  <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>
+                </div>
+              </div>
+              <div class="chart-box chart-box-lg">
+                <canvas id="chart-power"></canvas>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-eyebrow">Acumulado</div>
+                  <h2 class="card-title">Energía Producida</h2>
+                  <p id="energy-subtitle" class="card-subtitle">Producción diaria en el lapso seleccionado (kWh)</p>
+                </div>
+                <div class="seg-switch" role="group" aria-label="Modo de energía">
+                  <button id="energy-mode-daily" class="seg-btn active" type="button">Por día</button>
+                  <button id="energy-mode-monthly" class="seg-btn" type="button">Por mes</button>
+                </div>
+              </div>
+              <div class="chart-box">
+                <canvas id="chart-energy"></canvas>
+              </div>
+            </article>
+
+            <section class="bottom-grid">
+              <article class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-eyebrow">Contribución del lapso</div>
+                    <h2 class="card-title">Reparto por Inversor</h2>
+                  </div>
+                </div>
+                <div class="share-layout">
+                  <div class="donut-box">
+                    <canvas id="chart-share"></canvas>
+                    <div class="donut-center">
+                      <span id="share-center-kwh" class="donut-center-val num">0 kWh</span>
+                      <span class="donut-center-lbl">Total lapso</span>
+                    </div>
+                  </div>
+                  <div class="share-bars">
+                    <div>
+                      <div class="share-row-head">
+                        <span><strong>Growatt</strong> <span id="share-g-pct" class="num">(0%)</span></span>
+                        <strong id="share-g-kwh" class="num">0 kWh</strong>
+                      </div>
+                      <div class="share-track">
+                        <div id="share-bar-g" class="share-fill-g" style="width: 0%"></div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div class="share-row-head">
+                        <span><strong>Solis</strong> <span id="share-s-pct" class="num">(0%)</span></span>
+                        <strong id="share-s-kwh" class="num">0 kWh</strong>
+                      </div>
+                      <div class="share-track">
+                        <div id="share-bar-s" class="share-fill-s" style="width: 0%"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-eyebrow">Métricas del lapso</div>
+                    <h2 class="card-title">Récords del Rango</h2>
+                  </div>
+                </div>
+                <div class="records-mosaic">
+                  <div class="record-tile amber">
+                    <div class="record-tile-label">Mejor Día del Lapso</div>
+                    <div id="rec-best-day-kwh" class="record-tile-val num">-- kWh</div>
+                    <div id="rec-best-day-date" class="record-tile-sub">Sin datos</div>
+                  </div>
+
+                  <div class="record-tile sky">
+                    <div class="record-tile-label">Día más Bajo del Lapso</div>
+                    <div id="rec-worst-day-kwh" class="record-tile-val num">-- kWh</div>
+                    <div id="rec-worst-day-date" class="record-tile-sub">Sin datos</div>
+                  </div>
+
+                  <div class="record-tile emerald">
+                    <div class="record-tile-label">Pico Máximo en Watts</div>
+                    <div id="rec-peak-w" class="record-tile-val num">-- W</div>
+                    <div id="rec-peak-detail" class="record-tile-sub">--</div>
+                  </div>
+
+                  <div class="record-tile">
+                    <div class="record-tile-label">Base de Datos Total</div>
+                    <div id="rec-db-rows" class="record-tile-val num">0</div>
+                    <div id="rec-db-range" class="record-tile-sub">Registros almacenados</div>
+                  </div>
+                </div>
+              </article>
+            </section>
+          </div>
+        </section>
       </div>
 
       <!-- ==================== TAB: HISTORIAL Y CSV ==================== -->
@@ -449,12 +500,23 @@
           <div class="card-header">
             <div>
               <div class="card-eyebrow">Registro histórico</div>
-              <h2 class="card-title">Historial Diario y Descarga CSV</h2>
+              <h2 class="card-title">Historial Diario y Descarga CSV <span id="hist-range-label" class="badge-soft slate num"></span></h2>
               <p class="card-subtitle">Desglose completo de energía, picos y ahorro estimado en el periodo seleccionado.</p>
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap;">
               <a id="btn-export-daily" class="btn btn-outline btn-sm" href="#">⬇ CSV Diario</a>
               <a id="btn-export-raw" class="btn btn-primary btn-sm" href="#">⬇ CSV Lecturas 5 min</a>
+            </div>
+          </div>
+
+          <div class="filter-bar" style="margin-bottom:16px;">
+            <div class="preset-group">
+              <button class="preset-btn" data-range="today" type="button">Hoy</button>
+              <button class="preset-btn" data-range="yesterday" type="button">Ayer</button>
+              <button class="preset-btn active" data-range="7d" type="button">7 días</button>
+              <button class="preset-btn" data-range="30d" type="button">30 días</button>
+              <button class="preset-btn" data-range="month" type="button">Este mes</button>
+              <button class="preset-btn" data-range="all" type="button">Todo</button>
             </div>
           </div>
 

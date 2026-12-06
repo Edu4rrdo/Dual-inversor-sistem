@@ -33,15 +33,17 @@
     user: null,
     config: null,
     weather: null,
+    todayLocal: null,
     dashboard: null,
     acSelection: loadAcSelection(),
-    rangePreset: 'today',
+    rangePreset: '7d',
     startDate: null,
     endDate: null,
     energyMode: 'daily',
     activeTab: 'panel',
     autoRefreshTimer: null,
     charts: {
+      todayPower: null,
       power: null,
       energy: null,
       share: null,
@@ -165,7 +167,6 @@
     $('tab-panel').classList.toggle('hidden', tabName !== 'panel');
     $('tab-historial').classList.toggle('hidden', tabName !== 'historial');
     $('tab-admin').classList.toggle('hidden', tabName !== 'admin');
-    $('date-toolbar').classList.toggle('hidden', tabName === 'admin');
 
     if (tabName === 'admin' && state.user?.role === 'admin') {
       loadAdminUsers();
@@ -212,7 +213,7 @@
   }
 
   function computePresetDates(preset) {
-    const todayStr = state.dashboard?.range?.today_local || localTodayIso();
+    const todayStr = state.dashboard?.range?.today_local || state.todayLocal || localTodayIso();
     const [y, m, d] = todayStr.split('-').map(Number);
     const today = new Date(Date.UTC(y, m - 1, d));
 
@@ -280,6 +281,7 @@
 
       renderWeather(data.weather);
       renderLiveAndGoal(data);
+      renderTodayPowerChart(data.today_power_series, data.live);
       renderAcEstimator(data.ac_estimator, data.weather);
       renderSummaryKpis(data);
       renderPowerChart(data.power_series);
@@ -488,6 +490,7 @@
     const winStart = live.hoy_inicio_sol || '--:--';
     const winEnd = live.hoy_fin_sol || '--:--';
     $('hoy-solar-window').textContent = `Sol: ${winStart} – ${winEnd}`;
+    $('hoy-peak-inline').textContent = `Pico hoy: ${fmtInt(live.hoy_pico_w || 0)} W`;
 
     const seasonBadge = $('meta-season-badge');
     const isSummer = (cfg.temporada || 'verano') === 'verano';
@@ -500,15 +503,27 @@
   function renderSummaryKpis(data) {
     const sum = data.summary || {};
     const cfg = data.config || {};
+    const range = data.range || {};
 
+    const rangeLabel = range.start === range.end
+      ? range.start
+      : `${range.start} al ${range.end} (${range.days} días)`;
+    if ($('range-active-badge')) $('range-active-badge').textContent = rangeLabel;
+    if ($('hist-range-label')) $('hist-range-label').textContent = rangeLabel;
+
+    const totalWh = sum.total_wh ?? Math.round(Number(sum.total_kwh || 0) * 1000);
     $('sum-total-kwh').textContent = `${fmtNum(sum.total_kwh, 2)} kWh`;
-    $('sum-daily-avg').textContent = `Promedio: ${fmtNum(sum.promedio_diario_kwh, 2)} kWh/día`;
+    $('sum-daily-avg').textContent = `${fmtInt(totalWh)} Wh · Prom: ${fmtNum(sum.promedio_diario_kwh, 2)} kWh/día`;
+
+    const picoTotalW = sum.pico_rango ? sum.pico_rango.total_w : 0;
+    $('sum-peak-w').textContent = `${fmtInt(picoTotalW)} W máx`;
+    $('sum-avg-w').textContent = `Prom. en sol: ${fmtInt(sum.avg_solar_w)} W (G: ${fmtInt(sum.avg_growatt_w)} / S: ${fmtInt(sum.avg_solis_w)})`;
 
     $('sum-ahorro-mxn').textContent = fmtMoney(sum.ahorro_mxn);
-    $('sum-tarifa-note').textContent = `Tarifa $${fmtNum(cfg.tarifa_mxn_kwh, 2)}/kWh · Total: ${fmtMoney(sum.all_time_ahorro_mxn)}`;
+    $('sum-tarifa-note').textContent = `Tarifa $${fmtNum(cfg.tarifa_mxn_kwh, 2)}/kWh · Hist: ${fmtMoney(sum.all_time_ahorro_mxn)}`;
 
     $('sum-co2-kg').textContent = `${fmtNum(sum.co2_evitado_kg, 1)} kg`;
-    $('sum-all-time-kwh').textContent = `Histórico: ${fmtNum(sum.all_time_kwh, 1)} kWh`;
+    $('sum-solar-hours').textContent = `${fmtNum(sum.horas_sol_rango || 0, 1)} h solares · ${fmtInt(sum.lecturas_rango || 0)} lecturas`;
   }
 
   // ==================== CHARTS (LIGHT MODE) ====================
@@ -523,6 +538,99 @@
     displayColors: true,
     boxPadding: 4,
   };
+
+  function renderTodayPowerChart(series, live) {
+    if (!window.Chart || !$('chart-today-power')) return;
+    const ctx = $('chart-today-power').getContext('2d');
+
+    if ($('today-curve-meta')) {
+      const m = Number(live?.hoy_muestras || 0);
+      const p = Number(live?.hoy_pico_w || 0);
+      $('today-curve-meta').textContent = `Pico ${fmtInt(p)} W · ${fmtInt(m)} lecturas`;
+    }
+
+    const labels = series?.labels || [];
+    const totalW = series?.total_w || [];
+    const growattW = series?.growatt_w || [];
+    const solisW = series?.solis_w || [];
+
+    const grad = ctx.createLinearGradient(0, 0, 0, 235);
+    grad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
+    grad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+
+    if (state.charts.todayPower) {
+      state.charts.todayPower.destroy();
+    }
+
+    state.charts.todayPower = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Total (W)',
+            data: totalW,
+            borderColor: '#0f172a',
+            backgroundColor: grad,
+            fill: true,
+            borderWidth: 2.2,
+            tension: 0.32,
+            pointRadius: 0,
+            pointHoverRadius: 5,
+          },
+          {
+            label: 'Growatt (W)',
+            data: growattW,
+            borderColor: '#f59e0b',
+            borderWidth: 1.7,
+            tension: 0.32,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+          },
+          {
+            label: 'Solis (W)',
+            data: solisW,
+            borderColor: '#0ea5e9',
+            borderWidth: 1.7,
+            tension: 0.32,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            ...lightTooltip,
+            callbacks: {
+              label: (item) => ` ${item.dataset.label}: ${fmtInt(item.parsed.y)} W`,
+            },
+          },
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            border: { display: false },
+            ticks: { color: '#64748b', maxTicksLimit: 10, font: { size: 11 } },
+          },
+          y: {
+            beginAtZero: true,
+            border: { display: false },
+            grid: { color: '#f1f5f9' },
+            ticks: {
+              color: '#64748b',
+              font: { size: 11 },
+              callback: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)} kW` : `${v} W`),
+            },
+          },
+        },
+      },
+    });
+  }
 
   function renderPowerChart(series) {
     if (!window.Chart) return;
@@ -766,7 +874,7 @@
       });
     }
 
-    // 2x2 Visual Records
+    // 2x2 Visual Records (strictly range-scoped + total DB)
     if (sum.mejor_dia) {
       $('rec-best-day-kwh').textContent = `${fmtNum(sum.mejor_dia.total_kwh, 2)} kWh`;
       $('rec-best-day-date').textContent = sum.mejor_dia.dia;
@@ -775,20 +883,25 @@
       $('rec-best-day-date').textContent = 'Sin datos';
     }
 
+    if (sum.peor_dia) {
+      $('rec-worst-day-kwh').textContent = `${fmtNum(sum.peor_dia.total_kwh, 2)} kWh`;
+      $('rec-worst-day-date').textContent = sum.peor_dia.dia;
+    } else {
+      $('rec-worst-day-kwh').textContent = '-- kWh';
+      $('rec-worst-day-date').textContent = 'Sin datos';
+    }
+
     if (sum.pico_rango) {
       $('rec-peak-w').textContent = `${fmtInt(sum.pico_rango.total_w)} W`;
-      $('rec-peak-detail').textContent = sum.pico_rango.momento || '--';
+      $('rec-peak-detail').textContent = `${sum.pico_rango.momento} (G: ${fmtInt(sum.pico_rango.growatt_w)} / S: ${fmtInt(sum.pico_rango.solis_w)})`;
     } else {
       $('rec-peak-w').textContent = '-- W';
       $('rec-peak-detail').textContent = '--';
     }
 
-    $('rec-today-peak-w').textContent = `${fmtInt(live.hoy_pico_w || 0)} W`;
-    $('rec-today-muestras').textContent = `${fmtInt(live.hoy_muestras || 0)} lecturas hoy`;
-
     $('rec-db-rows').textContent = fmtInt(range.total_db_rows || 0);
     $('rec-db-range').textContent = range.min_date && range.max_date
-      ? `${range.min_date} a ${range.max_date}`
+      ? `${range.min_date} a ${range.max_date} · ${fmtNum(sum.all_time_kwh, 0)} kWh total`
       : 'Sin rango';
   }
 
@@ -1093,16 +1206,12 @@
     state.user = me.user;
     state.config = me.config;
     state.weather = me.weather;
+    state.todayLocal = me.today_local || null;
 
     showAppView();
     applyUserToUI();
     renderWeather(me.weather);
-    state.rangePreset = 'today';
-    state.startDate = null;
-    state.endDate = null;
-    document.querySelectorAll('.preset-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.range === 'today');
-    });
+    setActivePreset('7d');
     await loadDashboard();
     startAutoRefresh();
   }

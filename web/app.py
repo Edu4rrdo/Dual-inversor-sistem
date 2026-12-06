@@ -729,6 +729,7 @@ def api_me(user: dict = Depends(get_current_user)):
     meta_calc = calcular_meta_diaria(hoy_local, meta_verano, meta_invierno, auto_clima, clima)
     return {
         "user": user,
+        "today_local": hoy_local.isoformat(),
         "config": {
             "tarifa_mxn_kwh": float(cfg.get("tarifa_mxn_kwh", DEFAULT_TARIFA_MXN)),
             "meta_diaria_kwh": meta_calc["meta_kwh"],
@@ -1016,6 +1017,30 @@ def api_solar_dashboard(
             )
             peak_row = cur.fetchone()
 
+            peor_dia = None
+            valid_days = [r for r in daily_rows if float(r["total_kwh"]) > 0] or list(daily_rows)
+            if valid_days:
+                worst = min(valid_days, key=lambda r: float(r["total_kwh"]))
+                peor_dia = {
+                    "dia": worst["dia"].isoformat(),
+                    "total_kwh": round(float(worst["total_kwh"]), 2),
+                }
+
+            cur.execute(
+                """
+                SELECT
+                    ROUND(COALESCE(AVG(CASE WHEN total_w > 0 THEN total_w END), 0)::numeric, 1) AS avg_solar_w,
+                    ROUND(COALESCE(AVG(CASE WHEN growatt_w > 0 THEN growatt_w END), 0)::numeric, 1) AS avg_growatt_w,
+                    ROUND(COALESCE(AVG(CASE WHEN solis_w > 0 THEN solis_w END), 0)::numeric, 1) AS avg_solis_w,
+                    COUNT(*) FILTER (WHERE total_w > 0) AS lecturas_solares,
+                    COUNT(*) AS lecturas_rango
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s;
+                """,
+                (utc_start, utc_end),
+            )
+            range_power_stats = cur.fetchone()
+
             cur.execute(
                 """
                 SELECT
@@ -1116,6 +1141,24 @@ def api_solar_dashboard(
                 )
             power_rows = cur.fetchall()
 
+            if dias_rango == 1 and start_d == hoy_local:
+                today_power_rows = power_rows
+            else:
+                cur.execute(
+                    """
+                    SELECT
+                        TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') AS label,
+                        ROUND(total_w::numeric, 1) AS total_w,
+                        ROUND(growatt_w::numeric, 1) AS growatt_w,
+                        ROUND(solis_w::numeric, 1) AS solis_w
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    ORDER BY timestamp ASC;
+                    """,
+                    (hoy_utc_ini, hoy_utc_fin),
+                )
+                today_power_rows = cur.fetchall()
+
             cur.execute(
                 """
                 SELECT COALESCE(SUM(daily_max), 0) AS all_time_kwh
@@ -1210,6 +1253,20 @@ def api_solar_dashboard(
         "solis_w": [float(r["solis_w"]) for r in power_rows],
     }
 
+    today_power_series = {
+        "labels": [r["label"] for r in today_power_rows],
+        "total_w": [float(r["total_w"]) for r in today_power_rows],
+        "growatt_w": [float(r["growatt_w"]) for r in today_power_rows],
+        "solis_w": [float(r["solis_w"]) for r in today_power_rows],
+    }
+
+    lecturas_solares = int(range_power_stats["lecturas_solares"] or 0) if range_power_stats else 0
+    lecturas_rango = int(range_power_stats["lecturas_rango"] or 0) if range_power_stats else 0
+    horas_sol_rango = round((lecturas_solares * 5) / 60, 1)
+    avg_solar_w = round(float(range_power_stats["avg_solar_w"] or 0.0), 1) if range_power_stats else 0.0
+    avg_growatt_w = round(float(range_power_stats["avg_growatt_w"] or 0.0), 1) if range_power_stats else 0.0
+    avg_solis_w = round(float(range_power_stats["avg_solis_w"] or 0.0), 1) if range_power_stats else 0.0
+
     return {
         "range": {
             "start": start_d.isoformat(),
@@ -1242,16 +1299,24 @@ def api_solar_dashboard(
         "live": live_data,
         "summary": {
             "total_kwh": rango_total_kwh,
+            "total_wh": int(round(rango_total_kwh * 1000)),
             "growatt_kwh": rango_growatt_kwh,
             "solis_kwh": rango_solis_kwh,
             "growatt_pct": round((rango_growatt_kwh / rango_total_kwh) * 100, 1) if rango_total_kwh > 0 else 0.0,
             "solis_pct": round((rango_solis_kwh / rango_total_kwh) * 100, 1) if rango_total_kwh > 0 else 0.0,
             "promedio_diario_kwh": promedio_diario_kwh,
+            "avg_solar_w": avg_solar_w,
+            "avg_growatt_w": avg_growatt_w,
+            "avg_solis_w": avg_solis_w,
+            "horas_sol_rango": horas_sol_rango,
+            "lecturas_rango": lecturas_rango,
+            "dias_con_datos": dias_con_datos,
             "ahorro_mxn": round(rango_total_kwh * tarifa, 2),
             "co2_evitado_kg": round(rango_total_kwh * CO2_KG_PER_KWH, 1),
             "all_time_kwh": all_time_kwh,
             "all_time_ahorro_mxn": round(all_time_kwh * tarifa, 2),
             "mejor_dia": mejor_dia,
+            "peor_dia": peor_dia,
             "pico_rango": {
                 "total_w": round(float(peak_row["total_w"]), 1),
                 "growatt_w": round(float(peak_row["growatt_w"]), 1),
@@ -1261,6 +1326,7 @@ def api_solar_dashboard(
             if peak_row
             else None,
         },
+        "today_power_series": today_power_series,
         "power_series": power_series,
         "daily": daily_list,
         "chart_daily": chart_daily_list,
