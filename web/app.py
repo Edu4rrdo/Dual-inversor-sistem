@@ -432,18 +432,11 @@ def calcular_estimado_climas(
     if hora >= 19 or fraccion_esperada >= 0.98:
         est_kwh = hoy_kwh
         metodo = "Cierre real del día solar"
-    elif fraccion_esperada < 0.30:
-        est_kwh = hoy_kwh + base_solar_hoy * (1.0 - fraccion_esperada)
-        metodo = "Radiación solar + UV + avance actual"
     else:
-        ritmo_hoy = hoy_kwh / fraccion_esperada
-        restante_ritmo = max(0.0, ritmo_hoy * (1.0 - fraccion_esperada))
-        restante_base = base_solar_hoy * (1.0 - fraccion_esperada)
-        w = min(0.75, fraccion_esperada)
-        est_kwh = hoy_kwh + (w * restante_ritmo + (1.0 - w) * restante_base)
-        metodo = "Ritmo real + radiación/UV + historial"
+        est_kwh = max(hoy_kwh, base_solar_hoy)
+        metodo = "Pronóstico solar (6.6 kWp × HSP × PR 80%)"
 
-    est_kwh = round(min(42.0, max(hoy_kwh, est_kwh)), 1)
+    est_kwh = round(min(42.0, est_kwh), 1)
 
     hoy_t_max = float((clima or {}).get("temp_max") or 28.0)
     hoy_s_max = float((clima or {}).get("sensacion_max") or hoy_t_max)
@@ -1411,7 +1404,7 @@ def api_solar_dashboard(
     )
 
     if auto_clima:
-        meta_diaria_unified = ac_est["estimado_hoy_kwh"] if ahora_local.hour < 19 else ac_est["base_solar_hoy_kwh"]
+        meta_diaria_unified = ac_est["base_solar_hoy_kwh"]
         rad_info = f"Radiación {clima['rad_mj']} MJ/m² ({clima.get('hsp', 0)} HSP) · " if clima and clima.get("rad_mj") else ""
         uv_info = f"UV máx {clima['uv_max']} ({clima['uv_nivel_max']}) · " if clima else ""
         temp_info = f"{clima['temp_max']}°C · " if clima else ""
