@@ -7,11 +7,34 @@
   const POWER_ARC_LEN = 267.04;
   const GOAL_RING_LEN = 289.03;
 
+  const AC_STORAGE_KEY = 'solar_ac_selection';
+
+  function loadAcSelection() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(AC_STORAGE_KEY) || 'null');
+      if (saved && typeof saved === 'object') {
+        return {
+          '1t': Math.max(0, Math.min(6, parseInt(saved['1t'] ?? 0, 10) || 0)),
+          '1_5t': Math.max(0, Math.min(6, parseInt(saved['1_5t'] ?? 1, 10) || 0)),
+          '2t': Math.max(0, Math.min(6, parseInt(saved['2t'] ?? 1, 10) || 0)),
+        };
+      }
+    } catch {}
+    return { '1t': 0, '1_5t': 1, '2t': 1 };
+  }
+
+  function saveAcSelection() {
+    try {
+      localStorage.setItem(AC_STORAGE_KEY, JSON.stringify(state.acSelection));
+    } catch {}
+  }
+
   const state = {
     user: null,
     config: null,
     weather: null,
     dashboard: null,
+    acSelection: loadAcSelection(),
     rangePreset: 'today',
     startDate: null,
     endDate: null,
@@ -300,32 +323,81 @@
   }
 
   function renderAcEstimator(ac, weather) {
+    const sel = state.acSelection || { '1t': 0, '1_5t': 1, '2t': 1 };
+    const q1 = Number(sel['1t'] || 0);
+    const q15 = Number(sel['1_5t'] || 0);
+    const q2 = Number(sel['2t'] || 0);
+
+    $('ac-qty-1t').textContent = q1;
+    $('ac-qty-1_5t').textContent = q15;
+    $('ac-qty-2t').textContent = q2;
+    $('ac-card-1t').classList.toggle('active', q1 > 0);
+    $('ac-card-1_5t').classList.toggle('active', q15 > 0);
+    $('ac-card-2t').classList.toggle('active', q2 > 0);
+
     if (!ac) return;
+
+    const rates = ac.rates_kw || {};
+    const r1 = Number(rates.ac_1t || 0.65);
+    const r15 = Number(rates.ac_1_5t || 0.95);
+    const r2 = Number(rates.ac_2t || 1.25);
+
+    const totalUnits = q1 + q15 + q2;
+    const totalKw = q1 * r1 + q15 * r15 + q2 * r2;
+    const hoyKwh = Number(ac.hoy_kwh ?? state.dashboard?.live?.hoy_total_kwh ?? 0);
+    const estKwh = Number(ac.estimado_hoy_kwh || hoyKwh);
+    const avgHistKwh = Number(ac.avg_hist_kwh || 0);
+    const liveW = Number(ac.live_w ?? state.dashboard?.live?.total_w ?? 0);
+
     const badge = $('ac-live-status');
     badge.className = 'status-pill';
-    if (ac.live_level === 'both') {
-      badge.classList.add('live');
-    } else if (ac.live_level === 'one' || ac.live_level === 'partial') {
-      badge.classList.add('warn');
-    } else {
+
+    if (totalUnits === 0 || totalKw <= 0) {
       badge.classList.add('night');
+      badge.textContent = 'Selecciona al menos 1 clima';
+      $('ac-sel-load-detail').textContent = '0 climas · 0.00 kW';
+      $('ac-sel-now').textContent = '0h 00m';
+      $('ac-sel-now-sub').textContent = 'agrega climas arriba para calcular';
+      $('ac-sel-now-bar').style.width = '0%';
+      $('ac-sel-now-note').textContent = `Producción acumulada hoy: ${fmtNum(hoyKwh, 2)} kWh`;
+      $('ac-sel-est').textContent = '0h 00m';
+      $('ac-sel-est-sub').textContent = 'sin consumo seleccionado';
+      $('ac-sel-est-bar').style.width = '0%';
+      $('ac-sel-hist-hours').textContent = 'Selecciona 1 o más climas arriba';
+    } else {
+      const nowHours = hoyKwh / totalKw;
+      const estHours = estKwh / totalKw;
+      const histHours = avgHistKwh / totalKw;
+
+      if (liveW >= totalKw * 1000) {
+        badge.classList.add('live');
+        badge.textContent = `Cubre tu selección en vivo (${fmtInt(liveW)} W)`;
+      } else if (liveW > 0) {
+        const coverPct = Math.round((liveW / (totalKw * 1000)) * 100);
+        badge.classList.add('warn');
+        badge.textContent = `Apoyo solar en vivo: ${coverPct}% (${fmtInt(liveW)} W)`;
+      } else {
+        badge.classList.add('night');
+        badge.textContent = 'Sin sol activo (usa lo acumulado hoy)';
+      }
+
+      const unitWord = totalUnits === 1 ? 'clima' : 'climas';
+      $('ac-sel-load-detail').textContent = `${totalUnits} ${unitWord} · ${fmtNum(totalKw, 2)} kW`;
+      $('ac-sel-now').textContent = fmtHours(nowHours);
+      $('ac-sel-now-sub').textContent = 'cubiertos con lo generado hoy';
+      $('ac-sel-now-bar').style.width = `${Math.min(100, (nowHours / 19) * 100).toFixed(1)}%`;
+      $('ac-sel-now-note').textContent = `Energía acumulada hoy: ${fmtNum(hoyKwh, 2)} kWh`;
+
+      $('ac-sel-est').textContent = fmtHours(estHours);
+      $('ac-sel-est-sub').textContent = `con cierre estimado de ${fmtNum(estKwh, 1)} kWh`;
+      $('ac-sel-est-bar').style.width = `${Math.min(100, (estHours / 19) * 100).toFixed(1)}%`;
+      $('ac-sel-hist-hours').textContent = `Promedio otros días (${ac.dias_hist || 0}d): ${fmtHours(histHours)} con esta combinación`;
     }
-    badge.textContent = ac.live_status || 'Calculando...';
 
-    $('ac-one-now').textContent = fmtHours(ac.actual_1_5t_h);
-    $('ac-one-2t-now').textContent = `cubiertos hoy (2 T: ${fmtHours(ac.actual_2t_h)})`;
-    $('ac-one-bar').style.width = `${Math.min(100, (Number(ac.est_1_5t_h || 0) / 19) * 100).toFixed(1)}%`;
-    $('ac-one-est').textContent = `Estimado del día: ${fmtHours(ac.est_1_5t_h)} (1.5 T) · ${fmtHours(ac.est_2t_h)} (2 T)`;
-
-    $('ac-two-now').textContent = fmtHours(ac.actual_both_h);
-    $('ac-two-sub').textContent = 'cubiertos hoy con lo generado';
-    $('ac-two-bar').style.width = `${Math.min(100, (Number(ac.est_both_h || 0) / 19) * 100).toFixed(1)}%`;
-    $('ac-two-est').textContent = `Estimado del día: ${fmtHours(ac.est_both_h)} juntos`;
-
-    $('ac-proj-kwh').textContent = `Cierre estimado hoy: ${fmtNum(ac.estimado_hoy_kwh, 1)} kWh`;
+    $('ac-proj-kwh').textContent = `Cierre estimado hoy: ${fmtNum(estKwh, 1)} kWh`;
     $('ac-proj-method').textContent = ` · ${ac.metodo || ''}`;
     const uvText = weather ? ` · UV máx ${fmtNum(weather.uv_max, 1)} (${weather.uv_nivel_max || ''})` : '';
-    $('ac-hist-ref').textContent = `Base ${ac.dias_hist || 0} días: ${fmtNum(ac.avg_hist_kwh, 1)} kWh/día (~${fmtHours(ac.hist_both_h)} con 2 climas)${uvText}`;
+    $('ac-hist-ref').textContent = `Base ${ac.dias_hist || 0} días: ${fmtNum(avgHistKwh, 1)} kWh/día${uvText}`;
   }
 
   function renderLiveAndGoal(data) {
@@ -951,6 +1023,19 @@
           alert(err.message);
         }
       }
+    });
+
+    // AC quantity steppers (1T, 1.5T, 2T)
+    document.querySelectorAll('.ac-step-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const size = btn.dataset.acSize;
+        const delta = parseInt(btn.dataset.acDelta || '0', 10);
+        if (!size || !delta) return;
+        const curVal = Number(state.acSelection[size] || 0);
+        state.acSelection[size] = Math.max(0, Math.min(6, curVal + delta));
+        saveAcSelection();
+        renderAcEstimator(state.dashboard?.ac_estimator, state.weather);
+      });
     });
 
     // Reset password modal

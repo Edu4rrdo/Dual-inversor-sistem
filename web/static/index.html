@@ -210,46 +210,84 @@
           </article>
         </section>
 
-        <!-- AC Runtime Estimator (Real-time + Historical) -->
+        <!-- AC Runtime Estimator (Interactive by Quantity & Tonnage) -->
         <section class="card ac-card" id="ac-section">
           <div class="card-header">
             <div>
               <div class="card-eyebrow">Autonomía de climas</div>
-              <h2 class="card-title">Tiempo Disponible para Aires Acondicionados</h2>
-              <p class="card-subtitle">Energía generada hoy y proyección de cierre basada en días anteriores y radiación UV.</p>
+              <h2 class="card-title">Calculador de Climas por Tonelaje</h2>
+              <p class="card-subtitle">Elige cuántos climas y de cuántas toneladas vas a prender para calcular tu tiempo real y estimado del día.</p>
             </div>
             <span id="ac-live-status" class="status-pill">Calculando...</span>
+          </div>
+
+          <div class="ac-selector-grid">
+            <div class="ac-unit-card" id="ac-card-1t">
+              <div class="ac-unit-info">
+                <div class="ac-unit-name">❄️ 1 Tonelada</div>
+                <div class="ac-unit-kw num">~0.65 kW promedio</div>
+              </div>
+              <div class="ac-stepper">
+                <button class="ac-step-btn" type="button" data-ac-size="1t" data-ac-delta="-1" aria-label="Menos climas de 1 tonelada">−</button>
+                <span id="ac-qty-1t" class="ac-step-val num">0</span>
+                <button class="ac-step-btn" type="button" data-ac-size="1t" data-ac-delta="1" aria-label="Más climas de 1 tonelada">+</button>
+              </div>
+            </div>
+
+            <div class="ac-unit-card" id="ac-card-1_5t">
+              <div class="ac-unit-info">
+                <div class="ac-unit-name">❄️ 1.5 Toneladas</div>
+                <div class="ac-unit-kw num">~0.95 kW promedio</div>
+              </div>
+              <div class="ac-stepper">
+                <button class="ac-step-btn" type="button" data-ac-size="1_5t" data-ac-delta="-1" aria-label="Menos climas de 1.5 toneladas">−</button>
+                <span id="ac-qty-1_5t" class="ac-step-val num">1</span>
+                <button class="ac-step-btn" type="button" data-ac-size="1_5t" data-ac-delta="1" aria-label="Más climas de 1.5 toneladas">+</button>
+              </div>
+            </div>
+
+            <div class="ac-unit-card" id="ac-card-2t">
+              <div class="ac-unit-info">
+                <div class="ac-unit-name">❄️ 2 Toneladas</div>
+                <div class="ac-unit-kw num">~1.25 kW promedio</div>
+              </div>
+              <div class="ac-stepper">
+                <button class="ac-step-btn" type="button" data-ac-size="2t" data-ac-delta="-1" aria-label="Menos climas de 2 toneladas">−</button>
+                <span id="ac-qty-2t" class="ac-step-val num">1</span>
+                <button class="ac-step-btn" type="button" data-ac-size="2t" data-ac-delta="1" aria-label="Más climas de 2 toneladas">+</button>
+              </div>
+            </div>
           </div>
 
           <div class="ac-grid">
             <div class="ac-box ac-one">
               <div class="ac-box-head">
-                <span class="ac-box-title">❄️ 1 Clima</span>
-                <span class="ac-box-rate num">1.5 T (~0.95 kW) / 2 T (~1.25 kW)</span>
+                <span class="ac-box-title">⚡ Con lo generado hoy</span>
+                <span id="ac-sel-load-detail" class="ac-box-rate num">Carga total: 2.20 kW</span>
               </div>
               <div class="ac-hours-row">
-                <span id="ac-one-now" class="ac-hours-big num">0h 00m</span>
-                <span id="ac-one-2t-now" class="ac-hours-sub num">cubiertos hoy (2 T: 0h 00m)</span>
+                <span id="ac-sel-now" class="ac-hours-big num">0h 00m</span>
+                <span id="ac-sel-now-sub" class="ac-hours-sub num">cubiertos con tu producción acumulada</span>
               </div>
               <div class="ac-bar-track">
-                <div id="ac-one-bar" class="ac-bar-fill" style="width: 0%"></div>
+                <div id="ac-sel-now-bar" class="ac-bar-fill" style="width: 0%"></div>
               </div>
-              <div id="ac-one-est" class="ac-est-line num">Estimado del día: --</div>
+              <div id="ac-sel-now-note" class="ac-est-line num">Producción hoy: -- kWh</div>
             </div>
 
             <div class="ac-box ac-two">
               <div class="ac-box-head">
-                <span class="ac-box-title">❄️❄️ 2 Climas Juntos</span>
-                <span class="ac-box-rate num">1.5 T + 2 T (~2.20 kW)</span>
+                <span class="ac-box-title">📅 Estimado del día completo</span>
+                <span class="ac-box-rate">Meta ref. 19h</span>
               </div>
               <div class="ac-hours-row">
-                <span id="ac-two-now" class="ac-hours-big num">0h 00m</span>
-                <span id="ac-two-sub" class="ac-hours-sub num">cubiertos hoy con lo generado</span>
+                <span id="ac-sel-est" class="ac-hours-big num">0h 00m</span>
+                <span id="ac-sel-est-sub" class="ac-hours-sub num">proyectados con cierre solar + UV</span>
               </div>
               <div class="ac-bar-track">
-                <div id="ac-two-bar" class="ac-bar-fill amber" style="width: 0%"></div>
+                <div id="ac-sel-est-bar" class="ac-bar-fill amber" style="width: 0%"></div>
               </div>
-              <div id="ac-two-est" class="ac-est-line num">Estimado del día: --</div>
+              <div id="ac-sel-hist-hours" class="ac-est-line num">Promedio histórico: --</div>
             </div>
           </div>
 

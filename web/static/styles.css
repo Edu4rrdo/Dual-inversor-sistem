@@ -918,6 +918,88 @@ select.input:focus {
   margin-bottom: 22px;
 }
 
+.ac-selector-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.ac-unit-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ac-unit-card.active {
+  background: #ffffff;
+  border-color: #7dd3fc;
+  box-shadow: 0 2px 10px rgba(14, 165, 233, 0.08);
+}
+
+.ac-unit-info {
+  min-width: 0;
+}
+
+.ac-unit-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ac-unit-kw {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.ac-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-soft);
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.ac-step-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-xs);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ac-step-btn:hover {
+  background: var(--amber);
+  color: #ffffff;
+}
+
+.ac-step-val {
+  min-width: 18px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
 .ac-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1446,6 +1528,12 @@ table.data-table {
 
   .form-grid-inline {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .ac-selector-grid {
+    grid-template-columns: 1fr;
   }
 }
 

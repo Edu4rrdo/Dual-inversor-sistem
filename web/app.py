@@ -41,6 +41,7 @@ SESSION_COOKIE_NAME = "solar_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 días
 PBKDF2_ITERATIONS = 310_000
 CO2_KG_PER_KWH = 0.438  # Factor de emisión promedio red eléctrica México
+AC_1T_KW = 0.65
 AC_1_5T_KW = 0.95
 AC_2T_KW = 1.25
 AC_BOTH_KW = 2.20
@@ -271,6 +272,8 @@ def calcular_estimado_climas(
     est_kwh = round(min(45.0, max(hoy_kwh, est_kwh)), 1)
 
     return {
+        "hoy_kwh": round(hoy_kwh, 2),
+        "live_w": round(live_w, 1),
         "actual_1_5t_h": actual_1_5t_h,
         "actual_2t_h": actual_2t_h,
         "actual_both_h": actual_both_h,
@@ -287,6 +290,7 @@ def calcular_estimado_climas(
         "fraccion_esperada_pct": round(fraccion_esperada * 100),
         "metodo": metodo,
         "rates_kw": {
+            "ac_1t": AC_1T_KW,
             "ac_1_5t": AC_1_5T_KW,
             "ac_2t": AC_2T_KW,
             "ac_both": AC_BOTH_KW,
