@@ -46,6 +46,17 @@ AC_1_5T_KW = 0.95
 AC_2T_KW = 1.25
 AC_BOTH_KW = 2.20
 
+SOLAR_LAT = 19.15
+SOLAR_LON = -96.12
+SOLAR_PEAK_KW = 6.6
+SOLAR_TILT_DEG = 18
+SOLAR_AZIMUTH_DEG = 0
+SOLAR_PR = 0.80
+SOLAR_TEMP_COEFF = -0.0035
+SOLAR_FIXED_LOSS = 0.90
+MIN_VALID_DAILY_KWH = 2.0
+SOILING_ALERT_DROP_PCT = 12.0
+
 # Rate limit anti-fuerza bruta en memoria: {ip: [timestamps_de_fallos]}
 LOGIN_FAILURES: Dict[str, List[float]] = {}
 MAX_LOGIN_ATTEMPTS = 8
@@ -54,11 +65,12 @@ LOGIN_WINDOW_SECONDS = 600  # 10 minutos
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
 
 WEATHER_URL = (
-    "https://api.open-meteo.com/v1/forecast"
-    "?latitude=19.1063&longitude=-96.1063"
+    f"https://api.open-meteo.com/v1/forecast"
+    f"?latitude={SOLAR_LAT}&longitude={SOLAR_LON}"
     "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,uv_index,cloud_cover"
+    "&hourly=temperature_2m,wind_speed_10m,global_tilted_irradiance,shortwave_radiation,cloud_cover"
     "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,uv_index_max,weather_code,shortwave_radiation_sum,sunshine_duration"
-    "&timezone=America%2FMexico_City&forecast_days=2"
+    f"&timezone=America%2FMexico_City&tilt={SOLAR_TILT_DEG}&azimuth={SOLAR_AZIMUTH_DEG}&past_days=7&forecast_days=7"
 )
 WEATHER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
 WEATHER_CACHE_TTL = 1200  # 20 minutos
@@ -103,45 +115,116 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
         return WEATHER_CACHE["data"]  # type: ignore[return-value]
     try:
         req = urllib.request.Request(WEATHER_URL, headers={"User-Agent": "SolarWebMonitor/1.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         cur = raw.get("current", {})
         daily = raw.get("daily", {})
-        code = int(cur.get("weather_code", 0) or 0)
-        desc, emoji = WMO_WEATHER_MAP.get(code, ("Variable", "🌤️"))
-        uv_actual = round(float(cur.get("uv_index") or 0.0), 1)
-        uv_max = round(float((daily.get("uv_index_max") or [0.0])[0] or 0.0), 1)
-        uv_nivel_actual, _ = clasificar_uv(uv_actual)
-        uv_nivel_max, uv_clase_max = clasificar_uv(uv_max)
+        hourly = raw.get("hourly", {})
 
+        hoy_iso = (datetime.utcnow() - timedelta(hours=6)).date().isoformat()
         daily_times = daily.get("time") or []
         daily_codes = daily.get("weather_code") or []
         daily_rads = daily.get("shortwave_radiation_sum") or []
         daily_sun = daily.get("sunshine_duration") or []
-        rad_hoy = round(float((daily_rads[0] if len(daily_rads) > 0 else 0.0) or 0.0), 2)
-        sun_hoy_h = round(float((daily_sun[0] if len(daily_sun) > 0 else 0.0) or 0.0) / 3600.0, 1)
+        daily_tmax = daily.get("temperature_2m_max") or []
+        daily_tmin = daily.get("temperature_2m_min") or []
+        daily_smax = daily.get("apparent_temperature_max") or []
+        daily_uvmax = daily.get("uv_index_max") or []
 
-        manana = None
-        if len(daily_times) > 1:
-            m_code = int((daily_codes[1] if len(daily_codes) > 1 else 0) or 0)
-            m_desc, m_emoji = WMO_WEATHER_MAP.get(m_code, ("Variable", "🌤️"))
-            m_uv = round(float((daily.get("uv_index_max") or [0.0, 0.0])[1] or 0.0), 1)
-            m_uv_lbl, m_uv_cls = clasificar_uv(m_uv)
-            m_rad = round(float((daily_rads[1] if len(daily_rads) > 1 else 0.0) or 0.0), 2)
-            m_sun_h = round(float((daily_sun[1] if len(daily_sun) > 1 else 0.0) or 0.0) / 3600.0, 1)
-            manana = {
-                "fecha": str(daily_times[1]),
-                "temp_max": round(float((daily.get("temperature_2m_max") or [0.0, 0.0])[1] or 0.0), 1),
-                "temp_min": round(float((daily.get("temperature_2m_min") or [0.0, 0.0])[1] or 0.0), 1),
-                "sensacion_max": round(float((daily.get("apparent_temperature_max") or [0.0, 0.0])[1] or 0.0), 1),
-                "uv_max": m_uv,
-                "uv_nivel_max": m_uv_lbl,
-                "uv_clase_max": m_uv_cls,
-                "rad_mj": m_rad,
-                "sunshine_h": m_sun_h,
-                "descripcion": m_desc,
-                "emoji": m_emoji,
+        if hoy_iso in daily_times:
+            today_idx = daily_times.index(hoy_iso)
+        elif len(daily_times) > 7:
+            today_idx = 7
+        else:
+            today_idx = 0
+
+        def _build_day(idx: int) -> dict:
+            d_code = int((daily_codes[idx] if idx < len(daily_codes) else 0) or 0)
+            d_desc, d_emoji = WMO_WEATHER_MAP.get(d_code, ("Variable", "🌤️"))
+            d_uv = round(float((daily_uvmax[idx] if idx < len(daily_uvmax) else 0.0) or 0.0), 1)
+            d_uv_lbl, d_uv_cls = clasificar_uv(d_uv)
+            d_rad = round(float((daily_rads[idx] if idx < len(daily_rads) else 0.0) or 0.0), 2)
+            d_sun_h = round(float((daily_sun[idx] if idx < len(daily_sun) else 0.0) or 0.0) / 3600.0, 1)
+            d_hsp = round(d_rad / 3.6, 2)
+            d_est_kwh = round(SOLAR_PEAK_KW * d_hsp * SOLAR_PR, 1)
+            return {
+                "fecha": str(daily_times[idx]),
+                "temp_max": round(float((daily_tmax[idx] if idx < len(daily_tmax) else 0.0) or 0.0), 1),
+                "temp_min": round(float((daily_tmin[idx] if idx < len(daily_tmin) else 0.0) or 0.0), 1),
+                "sensacion_max": round(float((daily_smax[idx] if idx < len(daily_smax) else 0.0) or 0.0), 1),
+                "uv_max": d_uv,
+                "uv_nivel_max": d_uv_lbl,
+                "uv_clase_max": d_uv_cls,
+                "rad_mj": d_rad,
+                "sunshine_h": d_sun_h,
+                "hsp": d_hsp,
+                "estimated_kwh": d_est_kwh,
+                "descripcion": d_desc,
+                "emoji": d_emoji,
+                "es_hoy": idx == today_idx,
             }
+
+        past_7d_map: Dict[str, dict] = {}
+        for idx in range(0, today_idx):
+            d_item = _build_day(idx)
+            past_7d_map[d_item["fecha"]] = d_item
+
+        daily_7d = [_build_day(idx) for idx in range(today_idx, min(len(daily_times), today_idx + 7))]
+        hoy_day = daily_7d[0] if daily_7d else {
+            "temp_max": 0.0, "temp_min": 0.0, "sensacion_max": 0.0,
+            "uv_max": 0.0, "uv_nivel_max": "Bajo", "uv_clase_max": "low",
+            "rad_mj": 0.0, "sunshine_h": 0.0, "hsp": 0.0, "estimated_kwh": 0.0,
+        }
+        manana = daily_7d[1] if len(daily_7d) > 1 else None
+
+        hourly_times = hourly.get("time") or []
+        hourly_t = hourly.get("temperature_2m") or []
+        hourly_w = hourly.get("wind_speed_10m") or []
+        hourly_gti = hourly.get("global_tilted_irradiance") or []
+        hourly_ghi = hourly.get("shortwave_radiation") or []
+        hourly_cc = hourly.get("cloud_cover") or []
+
+        hourly_today: List[dict] = []
+        for idx, ts_str in enumerate(hourly_times):
+            if not str(ts_str).startswith(hoy_iso):
+                continue
+            try:
+                hr = int(str(ts_str)[11:13])
+            except Exception:
+                continue
+            if hr < 6 or hr > 19:
+                continue
+            gti_val = hourly_gti[idx] if idx < len(hourly_gti) else None
+            ghi_val = hourly_ghi[idx] if idx < len(hourly_ghi) else None
+            irradiance = float((gti_val if gti_val is not None else ghi_val) or 0.0)
+            temp_amb = float((hourly_t[idx] if idx < len(hourly_t) else 25.0) or 25.0)
+            wind_kmh = float((hourly_w[idx] if idx < len(hourly_w) else 0.0) or 0.0)
+            wind_ms = wind_kmh / 3.6
+            cloud_cov = int((hourly_cc[idx] if idx < len(hourly_cc) else 0) or 0)
+
+            if irradiance <= 0.0:
+                cell_temp = temp_amb
+                estimated_w = 0
+            else:
+                cell_temp = temp_amb + ((45.0 - 20.0) / 800.0) * irradiance - (0.05 * wind_ms)
+                temp_factor = 1.0 + SOLAR_TEMP_COEFF * (cell_temp - 25.0)
+                raw_w = (SOLAR_PEAK_KW * 1000.0) * (irradiance / 1000.0) * temp_factor * SOLAR_FIXED_LOSS
+                estimated_w = max(0, round(raw_w))
+
+            hourly_today.append({
+                "hora": f"{hr:02d}:00",
+                "hour_int": hr,
+                "estimated_w": estimated_w,
+                "irradiance": round(irradiance),
+                "cloud_cover": cloud_cov,
+                "temp_amb": round(temp_amb, 1),
+                "cell_temp": round(cell_temp, 1),
+            })
+
+        code = int(cur.get("weather_code", 0) or 0)
+        desc, emoji = WMO_WEATHER_MAP.get(code, ("Variable", "🌤️"))
+        uv_actual = round(float(cur.get("uv_index") or 0.0), 1)
+        uv_nivel_actual, _ = clasificar_uv(uv_actual)
 
         clima = {
             "ciudad": "Boca del Río, Ver.",
@@ -149,19 +232,23 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
             "sensacion_actual": round(float(cur.get("apparent_temperature", 0.0)), 1),
             "humedad": int(cur.get("relative_humidity_2m", 0) or 0),
             "nubosidad": int(cur.get("cloud_cover", 0) or 0),
-            "temp_max": round(float((daily.get("temperature_2m_max") or [0.0])[0]), 1),
-            "temp_min": round(float((daily.get("temperature_2m_min") or [0.0])[0]), 1),
-            "sensacion_max": round(float((daily.get("apparent_temperature_max") or [0.0])[0]), 1),
+            "temp_max": hoy_day["temp_max"],
+            "temp_min": hoy_day["temp_min"],
+            "sensacion_max": hoy_day["sensacion_max"],
             "uv_actual": uv_actual,
-            "uv_max": uv_max,
+            "uv_max": hoy_day["uv_max"],
             "uv_nivel_actual": uv_nivel_actual,
-            "uv_nivel_max": uv_nivel_max,
-            "uv_clase_max": uv_clase_max,
-            "rad_mj": rad_hoy,
-            "sunshine_h": sun_hoy_h,
+            "uv_nivel_max": hoy_day["uv_nivel_max"],
+            "uv_clase_max": hoy_day["uv_clase_max"],
+            "rad_mj": hoy_day["rad_mj"],
+            "sunshine_h": hoy_day["sunshine_h"],
+            "hsp": hoy_day["hsp"],
             "descripcion": desc,
             "emoji": emoji,
             "manana": manana,
+            "daily_7d": daily_7d,
+            "past_7d_map": past_7d_map,
+            "hourly_today": hourly_today,
         }
         WEATHER_CACHE["ts"] = ahora
         WEATHER_CACHE["data"] = clima
@@ -287,17 +374,16 @@ def predecir_generacion_solar_base(
 ) -> float:
     base_hist = avg_hist_kwh if avg_hist_kwh > 0 else fallback_kwh
     if not clima_dia:
-        return round(max(6.0, min(40.0, base_hist)), 1)
+        return round(max(4.0, min(40.0, base_hist)), 1)
 
-    uv_max = float(clima_dia.get("uv_max") or 0.0)
-    hist_uv_est = base_hist * uv_solar_multiplier(uv_max)
     rad_mj = float(clima_dia.get("rad_mj") or 0.0)
     if rad_mj > 0:
-        fisica_est = (rad_mj / 3.6) * 5.65
-        pred = 0.72 * fisica_est + 0.28 * hist_uv_est
+        hsp = rad_mj / 3.6
+        pred = SOLAR_PEAK_KW * hsp * SOLAR_PR
     else:
-        pred = hist_uv_est
-    return round(max(6.0, min(40.0, pred)), 1)
+        uv_max = float(clima_dia.get("uv_max") or 0.0)
+        pred = base_hist * uv_solar_multiplier(uv_max)
+    return round(max(4.0, min(40.0, pred)), 1)
 
 
 def calcular_estimado_climas(
@@ -1214,12 +1300,26 @@ def api_solar_dashboard(
                 FROM mediciones
                 WHERE timestamp >= %s AND timestamp < %s
                 GROUP BY DATE(timestamp - interval '6 hours')
-                HAVING MAX(total_kwh_hoy) > 1.0
+                HAVING MAX(total_kwh_hoy) >= %s
                 ORDER BY dia DESC;
                 """,
-                (ahora_local.strftime("%H:%M:%S"), hist_utc_ini, hoy_utc_ini),
+                (ahora_local.strftime("%H:%M:%S"), hist_utc_ini, hoy_utc_ini, MIN_VALID_DAILY_KWH),
             )
             hist_rows = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT
+                    EXTRACT(HOUR FROM (timestamp - interval '6 hours'))::int AS hora,
+                    ROUND(AVG(total_w)::numeric, 0) AS actual_w
+                FROM mediciones
+                WHERE timestamp >= %s AND timestamp < %s
+                GROUP BY 1
+                ORDER BY 1 ASC;
+                """,
+                (hoy_utc_ini, hoy_utc_fin),
+            )
+            today_hourly_map = {int(r["hora"]): int(r["actual_w"] or 0) for r in cur.fetchall()}
 
     live_data = None
     if latest:
@@ -1312,13 +1412,76 @@ def api_solar_dashboard(
 
     if auto_clima:
         meta_diaria_unified = ac_est["estimado_hoy_kwh"] if ahora_local.hour < 19 else ac_est["base_solar_hoy_kwh"]
-        rad_info = f"Radiación {clima['rad_mj']} MJ/m² · " if clima and clima.get("rad_mj") else ""
+        rad_info = f"Radiación {clima['rad_mj']} MJ/m² ({clima.get('hsp', 0)} HSP) · " if clima and clima.get("rad_mj") else ""
         uv_info = f"UV máx {clima['uv_max']} ({clima['uv_nivel_max']}) · " if clima else ""
         temp_info = f"{clima['temp_max']}°C · " if clima else ""
-        meta_motivo_unified = f"{rad_info}{uv_info}{temp_info}Meta climas ref: {meta_calc['meta_kwh']} kWh"
+        meta_motivo_unified = f"{rad_info}{uv_info}{temp_info}PR {int(SOLAR_PR * 100)}% · Meta climas: {meta_calc['meta_kwh']} kWh"
     else:
         meta_diaria_unified = meta_calc["meta_kwh"]
         meta_motivo_unified = meta_calc["motivo"]
+
+    past_map = (clima or {}).get("past_7d_map") or {}
+    real_7d_kwh = 0.0
+    est_7d_kwh = 0.0
+    valid_soiling_days = 0
+    for r in hist_rows:
+        d_iso = r["dia"].isoformat()
+        if d_iso in past_map and valid_soiling_days < 7:
+            est_day = float(past_map[d_iso].get("estimated_kwh") or 0.0)
+            if est_day > 0:
+                real_7d_kwh += float(r["day_total"] or 0.0)
+                est_7d_kwh += est_day
+                valid_soiling_days += 1
+
+    if valid_soiling_days >= 3 and est_7d_kwh > 0:
+        ratio_pct = round((real_7d_kwh / est_7d_kwh) * 100.0, 1)
+        drop_pct = round(max(0.0, 100.0 - ratio_pct), 1)
+        soiling_alert = drop_pct > SOILING_ALERT_DROP_PCT
+        soiling_msg = (
+            "Posible acumulación de polvo/salitre en paneles o falla en un string"
+            if soiling_alert
+            else f"Rendimiento óptimo ({ratio_pct}% vs modelo climático en {valid_soiling_days} días)"
+        )
+    else:
+        ratio_pct = 100.0
+        drop_pct = 0.0
+        soiling_alert = False
+        soiling_msg = "Calibración climática activa"
+
+    soiling_info = {
+        "valid_days": valid_soiling_days,
+        "real_7d_kwh": round(real_7d_kwh, 1),
+        "est_7d_kwh": round(est_7d_kwh, 1),
+        "ratio_pct": ratio_pct,
+        "drop_pct": drop_pct,
+        "alerta": soiling_alert,
+        "mensaje": soiling_msg,
+    }
+
+    daily_7d_out = [
+        {**d, "ahorro_est_mxn": round(float(d["estimated_kwh"]) * tarifa, 2)}
+        for d in ((clima or {}).get("daily_7d") or [])
+    ]
+
+    hourly_comparison = []
+    for pt in ((clima or {}).get("hourly_today") or []):
+        h_int = int(pt["hour_int"])
+        actual_w = today_hourly_map.get(h_int) if h_int <= ahora_local.hour else None
+        hourly_comparison.append({**pt, "actual_w": actual_w})
+
+    solar_forecast = {
+        "today": daily_7d_out[0] if daily_7d_out else None,
+        "tomorrow": daily_7d_out[1] if len(daily_7d_out) > 1 else None,
+        "daily_7d": daily_7d_out,
+        "hourly_today": hourly_comparison,
+        "soiling": soiling_info,
+    }
+
+    clima_public = (
+        {k: v for k, v in clima.items() if k not in ("daily_7d", "past_7d_map", "hourly_today")}
+        if clima
+        else None
+    )
 
     return {
         "range": {
@@ -1341,7 +1504,8 @@ def api_solar_dashboard(
             "meta_motivo": meta_motivo_unified,
             "uv_factor_pct": meta_calc.get("uv_factor_pct", 0),
         },
-        "weather": clima,
+        "weather": clima_public,
+        "solar_forecast": solar_forecast,
         "ac_estimator": ac_est,
         "live": live_data,
         "summary": {

@@ -109,6 +109,8 @@
           <span id="last-update-label" class="sync-note num"></span>
         </div>
 
+        <div id="soiling-alert-banner" class="soiling-banner hidden"></div>
+
         <!-- Hero Visual Grid -->
         <section class="hero-grid">
           <!-- Hero Left: Live Power Gauge -->
@@ -200,17 +202,22 @@
           </article>
         </section>
 
-        <!-- Dedicated Today 5-min Curve (Zone 1) -->
+        <!-- Dedicated Today Curve (Real vs Theoretical POA / 5-min) -->
         <article class="card" style="margin-bottom:22px;">
           <div class="card-header">
             <div>
               <div class="card-eyebrow">Generación de hoy</div>
-              <h2 class="card-title">Curva Solar de Hoy <span id="today-curve-meta" class="badge-soft slate num">Cada 5 min</span></h2>
+              <h2 class="card-title">Curva Solar de Hoy <span id="today-curve-meta" class="badge-soft slate num">Real vs Teórico</span></h2>
             </div>
-            <div class="chart-legend-inline">
-              <span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
-              <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
-              <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+              <div id="today-curve-legend" class="chart-legend-inline">
+                <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Real (W)</span>
+                <span class="legend-chip"><span class="dot-sky" style="background:#8b5cf6"></span> Teórico POA (W)</span>
+              </div>
+              <div class="seg-switch" role="group" aria-label="Vista curva de hoy">
+                <button id="today-mode-compare" class="seg-btn active" type="button">Real vs Teórico</button>
+                <button id="today-mode-5min" class="seg-btn" type="button">Detalle 5 min</button>
+              </div>
             </div>
           </div>
           <div class="chart-box chart-box-md">
@@ -306,6 +313,19 @@
             </div>
             <div id="ac-hist-ref" class="num">Histórico: --</div>
           </div>
+        </section>
+
+        <!-- Weekly 7-Day Solar Forecast -->
+        <section class="card" id="forecast-7d-card">
+          <div class="card-header">
+            <div>
+              <div class="card-eyebrow">Proyección climática · 6.6 kWp (PR 80%)</div>
+              <h2 class="card-title">Pronóstico Solar 7 Días</h2>
+              <p class="card-subtitle">Horas Sol Pico (HSP), generación esperada y ahorro estimado en Boca del Río.</p>
+            </div>
+            <span id="soiling-status-pill" class="badge-soft emerald num">Calibración activa</span>
+          </div>
+          <div id="forecast-7d-grid" class="forecast-grid"></div>
         </section>
 
         <hr class="section-divider" />

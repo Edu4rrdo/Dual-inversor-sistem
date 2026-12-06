@@ -40,6 +40,7 @@
     startDate: null,
     endDate: null,
     energyMode: 'daily',
+    todayCurveMode: 'compare',
     activeTab: 'panel',
     autoRefreshTimer: null,
     charts: {
@@ -281,8 +282,9 @@
 
       renderWeather(data.weather);
       renderLiveAndGoal(data);
-      renderTodayPowerChart(data.today_power_series, data.live);
+      renderTodayPowerChart(data);
       renderAcEstimator(data.ac_estimator, data.weather);
+      renderSolarForecast(data.solar_forecast);
       renderSummaryKpis(data);
       renderPowerChart(data.power_series);
       renderEnergyChart(data);
@@ -546,28 +548,128 @@
     boxPadding: 4,
   };
 
-  function renderTodayPowerChart(series, live) {
+  function renderTodayPowerChart(data) {
     if (!window.Chart || !$('chart-today-power')) return;
     const ctx = $('chart-today-power').getContext('2d');
+    const live = data?.live || {};
+    const isCompare = state.todayCurveMode === 'compare';
 
-    if ($('today-curve-meta')) {
-      const m = Number(live?.hoy_muestras || 0);
-      const p = Number(live?.hoy_pico_w || 0);
-      $('today-curve-meta').textContent = `Pico ${fmtInt(p)} W · ${fmtInt(m)} lecturas`;
+    if ($('today-mode-compare')) $('today-mode-compare').classList.toggle('active', isCompare);
+    if ($('today-mode-5min')) $('today-mode-5min').classList.toggle('active', !isCompare);
+
+    if ($('today-curve-legend')) {
+      $('today-curve-legend').innerHTML = isCompare
+        ? `<span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Real (W)</span>
+           <span class="legend-chip"><span class="dot-sky" style="background:#8b5cf6"></span> Teórico POA (W)</span>`
+        : `<span class="legend-chip"><span class="dot-amber"></span> Growatt</span>
+           <span class="legend-chip"><span class="dot-sky"></span> Solis</span>
+           <span class="legend-chip"><span class="dot-amber" style="background:#0f172a"></span> Total</span>`;
     }
 
-    const labels = series?.labels || [];
-    const totalW = series?.total_w || [];
-    const growattW = series?.growatt_w || [];
-    const solisW = series?.solis_w || [];
+    if (state.charts.todayPower) {
+      state.charts.todayPower.destroy();
+    }
 
     const grad = ctx.createLinearGradient(0, 0, 0, 235);
     grad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
     grad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
 
-    if (state.charts.todayPower) {
-      state.charts.todayPower.destroy();
+    if (isCompare) {
+      const hourly = data?.solar_forecast?.hourly_today || [];
+      if ($('today-curve-meta')) {
+        const peakTheo = hourly.reduce((mx, p) => Math.max(mx, Number(p.estimated_w || 0)), 0);
+        $('today-curve-meta').textContent = `Pico hoy ${fmtInt(live.hoy_pico_w || 0)} W · Teórico máx ${fmtInt(peakTheo)} W`;
+      }
+
+      const labels = hourly.map((p) => p.hora);
+      const actualW = hourly.map((p) => (p.actual_w === null || p.actual_w === undefined ? null : Number(p.actual_w)));
+      const theoW = hourly.map((p) => Number(p.estimated_w || 0));
+
+      state.charts.todayPower = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'Real (W)',
+              data: actualW,
+              borderColor: '#0f172a',
+              backgroundColor: grad,
+              fill: true,
+              borderWidth: 2.5,
+              tension: 0.32,
+              pointRadius: 3,
+              pointHoverRadius: 5,
+              spanGaps: false,
+            },
+            {
+              label: 'Teórico POA (W)',
+              data: theoW,
+              borderColor: '#8b5cf6',
+              borderDash: [6, 4],
+              borderWidth: 2,
+              tension: 0.32,
+              pointRadius: 0,
+              pointHoverRadius: 4,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              ...lightTooltip,
+              callbacks: {
+                label: (item) => {
+                  const val = item.parsed.y;
+                  if (val === null || val === undefined) return null;
+                  return ` ${item.dataset.label}: ${fmtInt(val)} W`;
+                },
+                afterBody: (items) => {
+                  const idx = items?.[0]?.dataIndex;
+                  const pt = hourly[idx];
+                  if (!pt) return [];
+                  return [` POA: ${pt.irradiance} W/m² · Nubes: ${pt.cloud_cover}% · Celda: ${pt.cell_temp}°C`];
+                },
+              },
+            },
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              border: { display: false },
+              ticks: { color: '#64748b', font: { size: 11 } },
+            },
+            y: {
+              beginAtZero: true,
+              border: { display: false },
+              grid: { color: '#f1f5f9' },
+              ticks: {
+                color: '#64748b',
+                font: { size: 11 },
+                callback: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)} kW` : `${v} W`),
+              },
+            },
+          },
+        },
+      });
+      return;
     }
+
+    const series = data?.today_power_series || {};
+    if ($('today-curve-meta')) {
+      const m = Number(live.hoy_muestras || 0);
+      const p = Number(live.hoy_pico_w || 0);
+      $('today-curve-meta').textContent = `Pico ${fmtInt(p)} W · ${fmtInt(m)} lecturas`;
+    }
+
+    const labels = series.labels || [];
+    const totalW = series.total_w || [];
+    const growattW = series.growatt_w || [];
+    const solisW = series.solis_w || [];
 
     state.charts.todayPower = new Chart(ctx, {
       type: 'line',
@@ -637,6 +739,56 @@
         },
       },
     });
+  }
+
+  function fmtForecastDayLabel(dateIso, isToday) {
+    if (isToday) return 'Hoy';
+    const [y, m, d] = dateIso.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12));
+    const wd = dt.toLocaleDateString('es-MX', { weekday: 'short', timeZone: 'UTC' }).replace('.', '');
+    return `${wd} ${d}`;
+  }
+
+  function renderSolarForecast(forecast) {
+    const grid = $('forecast-7d-grid');
+    const pill = $('soiling-status-pill');
+    const banner = $('soiling-alert-banner');
+    if (!forecast) {
+      if (grid) grid.innerHTML = '';
+      return;
+    }
+
+    const soiling = forecast.soiling || {};
+    if (banner) {
+      if (soiling.alerta) {
+        banner.classList.remove('hidden');
+        banner.innerHTML = `<span>⚠️ <strong>${escapeHtml(soiling.mensaje)}</strong> — últimos ${soiling.valid_days} días: ${fmtNum(soiling.real_7d_kwh, 1)} kWh reales vs ${fmtNum(soiling.est_7d_kwh, 1)} kWh esperados (-${fmtNum(soiling.drop_pct, 1)}%).</span>`;
+      } else {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+      }
+    }
+
+    if (pill) {
+      pill.className = `badge-soft num ${soiling.alerta ? 'amber' : 'emerald'}`;
+      pill.textContent = soiling.valid_days >= 3
+        ? `7d: ${fmtNum(soiling.ratio_pct, 1)}% vs modelo (${fmtNum(soiling.real_7d_kwh, 1)} / ${fmtNum(soiling.est_7d_kwh, 1)} kWh)`
+        : (soiling.mensaje || 'Calibración activa');
+    }
+
+    if (grid) {
+      const days = forecast.daily_7d || [];
+      grid.innerHTML = days.map((d) => `
+        <div class="forecast-day-card ${d.es_hoy ? 'today' : ''}">
+          <div class="forecast-day-name">${escapeHtml(fmtForecastDayLabel(d.fecha, d.es_hoy))}</div>
+          <div class="forecast-day-icon" title="${escapeHtml(d.descripcion)}">${escapeHtml(d.emoji || '☀️')}</div>
+          <div class="forecast-day-kwh num">${fmtNum(d.estimated_kwh, 1)} kWh</div>
+          <div class="forecast-day-meta num">${fmtNum(d.hsp, 1)} HSP · ${Math.round(d.temp_max)}°C</div>
+          <div class="forecast-day-meta num">UV ${fmtNum(d.uv_max, 1)} (${escapeHtml(d.uv_nivel_max)})</div>
+          <div class="forecast-day-money num">${fmtMoney(d.ahorro_est_mxn)}</div>
+        </div>
+      `).join('');
+    }
   }
 
   function renderPowerChart(series) {
@@ -1080,6 +1232,20 @@
       state.energyMode = 'monthly';
       if (state.dashboard) renderEnergyChart(state.dashboard);
     });
+
+    // Today curve toggle (Real vs Teorico / Detalle 5 min)
+    if ($('today-mode-compare')) {
+      $('today-mode-compare').addEventListener('click', () => {
+        state.todayCurveMode = 'compare';
+        if (state.dashboard) renderTodayPowerChart(state.dashboard);
+      });
+    }
+    if ($('today-mode-5min')) {
+      $('today-mode-5min').addEventListener('click', () => {
+        state.todayCurveMode = '5min';
+        if (state.dashboard) renderTodayPowerChart(state.dashboard);
+      });
+    }
 
     // Change own password
     $('form-my-password').addEventListener('submit', async (e) => {
