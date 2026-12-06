@@ -57,8 +57,8 @@ WEATHER_URL = (
     "https://api.open-meteo.com/v1/forecast"
     "?latitude=19.1063&longitude=-96.1063"
     "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,uv_index"
-    "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,uv_index_max"
-    "&timezone=America%2FMexico_City&forecast_days=1"
+    "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,uv_index_max,weather_code"
+    "&timezone=America%2FMexico_City&forecast_days=2"
 )
 WEATHER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
 WEATHER_CACHE_TTL = 1200  # 20 minutos
@@ -113,6 +113,27 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
         uv_max = round(float((daily.get("uv_index_max") or [0.0])[0] or 0.0), 1)
         uv_nivel_actual, _ = clasificar_uv(uv_actual)
         uv_nivel_max, uv_clase_max = clasificar_uv(uv_max)
+
+        daily_times = daily.get("time") or []
+        daily_codes = daily.get("weather_code") or []
+        manana = None
+        if len(daily_times) > 1:
+            m_code = int((daily_codes[1] if len(daily_codes) > 1 else 0) or 0)
+            m_desc, m_emoji = WMO_WEATHER_MAP.get(m_code, ("Variable", "🌤️"))
+            m_uv = round(float((daily.get("uv_index_max") or [0.0, 0.0])[1] or 0.0), 1)
+            m_uv_lbl, m_uv_cls = clasificar_uv(m_uv)
+            manana = {
+                "fecha": str(daily_times[1]),
+                "temp_max": round(float((daily.get("temperature_2m_max") or [0.0, 0.0])[1] or 0.0), 1),
+                "temp_min": round(float((daily.get("temperature_2m_min") or [0.0, 0.0])[1] or 0.0), 1),
+                "sensacion_max": round(float((daily.get("apparent_temperature_max") or [0.0, 0.0])[1] or 0.0), 1),
+                "uv_max": m_uv,
+                "uv_nivel_max": m_uv_lbl,
+                "uv_clase_max": m_uv_cls,
+                "descripcion": m_desc,
+                "emoji": m_emoji,
+            }
+
         clima = {
             "ciudad": "Boca del Río, Ver.",
             "temp_actual": round(float(cur.get("temperature_2m", 0.0)), 1),
@@ -128,6 +149,7 @@ def obtener_clima_boca_del_rio() -> Optional[dict]:
             "uv_clase_max": uv_clase_max,
             "descripcion": desc,
             "emoji": emoji,
+            "manana": manana,
         }
         WEATHER_CACHE["ts"] = ahora
         WEATHER_CACHE["data"] = clima
@@ -203,6 +225,49 @@ def calcular_meta_diaria(
     }
 
 
+def uv_solar_multiplier(uv_max: float) -> float:
+    if uv_max >= 9.0:
+        return 1.08
+    if uv_max >= 7.0:
+        return 1.04
+    if uv_max < 4.5:
+        return 0.88
+    return 1.00
+
+
+def predecir_uso_clima_por_tiempo(temp_max: float, sensacion_max: float, uv_max: float) -> dict:
+    temp_ef = 0.65 * temp_max + 0.35 * sensacion_max
+    if uv_max >= 9.0:
+        uv_bonus = 0.06
+    elif uv_max >= 6.0:
+        uv_bonus = 0.03
+    elif uv_max < 4.0:
+        uv_bonus = -0.04
+    else:
+        uv_bonus = 0.0
+
+    load_factor = round(max(0.75, min(1.30, 1.0 + (temp_ef - 29.0) * 0.025 + uv_bonus)), 2)
+
+    base_h = 4.0 + max(0.0, temp_ef - 24.0) * 1.35
+    uv_h = max(0.0, uv_max - 3.0) * 0.35
+    uso_esperado_h = round(max(2.0, min(20.0, base_h + uv_h)), 1)
+
+    if temp_ef >= 34.5:
+        nivel_calor = "Calor extremo · UV muy alto" if uv_max >= 9.0 else "Calor extremo"
+    elif temp_ef >= 30.5:
+        nivel_calor = "Calor fuerte · humedad alta"
+    elif temp_ef >= 26.5:
+        nivel_calor = "Cálido · uso moderado"
+    else:
+        nivel_calor = "Fresco · poco uso de clima"
+
+    return {
+        "load_factor": load_factor,
+        "uso_esperado_h": uso_esperado_h,
+        "nivel_calor": nivel_calor,
+    }
+
+
 def calcular_estimado_climas(
     hoy_kwh: float,
     live_total_w: float,
@@ -243,18 +308,8 @@ def calcular_estimado_climas(
         h_dec = ahora_local.hour + (ahora_local.minute / 60.0)
         fraccion_esperada = max(0.0, min(1.0, (h_dec - 6.5) / 11.5))
 
-    uv_max = float((clima or {}).get("uv_max") or 0.0)
-    if clima is not None:
-        if uv_max >= 9.0:
-            uv_adj = 1.08
-        elif uv_max >= 7.0:
-            uv_adj = 1.04
-        elif uv_max < 4.5:
-            uv_adj = 0.88
-        else:
-            uv_adj = 1.00
-    else:
-        uv_adj = 1.00
+    uv_max_hoy = float((clima or {}).get("uv_max") or 0.0)
+    uv_adj = uv_solar_multiplier(uv_max_hoy) if clima is not None else 1.00
 
     hora = ahora_local.hour
     if hora >= 19 or fraccion_esperada >= 0.98:
@@ -271,9 +326,51 @@ def calcular_estimado_climas(
 
     est_kwh = round(min(45.0, max(hoy_kwh, est_kwh)), 1)
 
+    hoy_t_max = float((clima or {}).get("temp_max") or 28.0)
+    hoy_s_max = float((clima or {}).get("sensacion_max") or hoy_t_max)
+    hoy_uv_val = float((clima or {}).get("uv_max") or 6.0)
+    hoy_pred = predecir_uso_clima_por_tiempo(hoy_t_max, hoy_s_max, hoy_uv_val)
+
+    manana = (clima or {}).get("manana") if clima else None
+    if hora >= 19 and manana is not None:
+        p_t_max = float(manana["temp_max"])
+        p_s_max = float(manana["sensacion_max"])
+        p_uv = float(manana["uv_max"])
+        p_uv_lbl = str(manana["uv_nivel_max"])
+        p_calc = predecir_uso_clima_por_tiempo(p_t_max, p_s_max, p_uv)
+        solar_pred = round(min(45.0, max(8.0, avg_hist_kwh * uv_solar_multiplier(p_uv))), 1)
+        prediccion = {
+            "objetivo": "manana",
+            "titulo": "Predicción para mañana (UV + Temp)",
+            "fecha": manana.get("fecha"),
+            "temp_max": p_t_max,
+            "sensacion_max": p_s_max,
+            "uv_max": p_uv,
+            "uv_nivel": p_uv_lbl,
+            "nivel_calor": p_calc["nivel_calor"],
+            "uso_esperado_h": p_calc["uso_esperado_h"],
+            "load_factor": p_calc["load_factor"],
+            "solar_estimado_kwh": solar_pred,
+        }
+    else:
+        prediccion = {
+            "objetivo": "hoy",
+            "titulo": "Predicción de uso hoy (UV + Temp)",
+            "fecha": ahora_local.date().isoformat(),
+            "temp_max": hoy_t_max,
+            "sensacion_max": hoy_s_max,
+            "uv_max": hoy_uv_val,
+            "uv_nivel": str((clima or {}).get("uv_nivel_max") or clasificar_uv(hoy_uv_val)[0]),
+            "nivel_calor": hoy_pred["nivel_calor"],
+            "uso_esperado_h": hoy_pred["uso_esperado_h"],
+            "load_factor": hoy_pred["load_factor"],
+            "solar_estimado_kwh": est_kwh,
+        }
+
     return {
         "hoy_kwh": round(hoy_kwh, 2),
         "live_w": round(live_w, 1),
+        "hoy_load_factor": hoy_pred["load_factor"],
         "actual_1_5t_h": actual_1_5t_h,
         "actual_2t_h": actual_2t_h,
         "actual_both_h": actual_both_h,
@@ -289,6 +386,7 @@ def calcular_estimado_climas(
         "hist_both_h": round(avg_hist_kwh / AC_BOTH_KW, 1),
         "fraccion_esperada_pct": round(fraccion_esperada * 100),
         "metodo": metodo,
+        "prediccion": prediccion,
         "rates_kw": {
             "ac_1t": AC_1T_KW,
             "ac_1_5t": AC_1_5T_KW,
@@ -918,32 +1016,59 @@ def api_solar_dashboard(
             )
             peak_row = cur.fetchone()
 
-            monthly_map: Dict[str, dict] = {}
-            for r in daily_rows:
-                mes_key = r["dia"].strftime("%Y-%m")
-                if mes_key not in monthly_map:
-                    monthly_map[mes_key] = {
-                        "mes": mes_key,
-                        "total_kwh": 0.0,
-                        "growatt_kwh": 0.0,
-                        "solis_kwh": 0.0,
-                        "dias": 0,
-                    }
-                monthly_map[mes_key]["total_kwh"] += float(r["total_kwh"])
-                monthly_map[mes_key]["growatt_kwh"] += float(r["growatt_kwh"])
-                monthly_map[mes_key]["solis_kwh"] += float(r["solis_kwh"])
-                monthly_map[mes_key]["dias"] += 1
+            cur.execute(
+                """
+                SELECT
+                    TO_CHAR(dia, 'YYYY-MM') AS mes,
+                    ROUND(SUM(total_kwh)::numeric, 2) AS total_kwh,
+                    ROUND(SUM(growatt_kwh)::numeric, 2) AS growatt_kwh,
+                    ROUND(SUM(solis_kwh)::numeric, 2) AS solis_kwh,
+                    COUNT(*) AS dias
+                FROM (
+                    SELECT
+                        DATE(timestamp - interval '6 hours') AS dia,
+                        COALESCE(MAX(total_kwh_hoy), 0) AS total_kwh,
+                        COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
+                        COALESCE(MAX(solis_kwh), 0) AS solis_kwh
+                    FROM mediciones
+                    GROUP BY DATE(timestamp - interval '6 hours')
+                ) d_all
+                GROUP BY TO_CHAR(dia, 'YYYY-MM')
+                ORDER BY mes DESC
+                LIMIT 12;
+                """
+            )
+            monthly_db_rows = list(reversed(cur.fetchall()))
             monthly_list = [
                 {
                     "mes": m["mes"],
-                    "total_kwh": round(m["total_kwh"], 2),
-                    "growatt_kwh": round(m["growatt_kwh"], 2),
-                    "solis_kwh": round(m["solis_kwh"], 2),
-                    "dias": m["dias"],
-                    "ahorro_mxn": round(m["total_kwh"] * tarifa, 2),
+                    "total_kwh": round(float(m["total_kwh"]), 2),
+                    "growatt_kwh": round(float(m["growatt_kwh"]), 2),
+                    "solis_kwh": round(float(m["solis_kwh"]), 2),
+                    "dias": int(m["dias"]),
+                    "ahorro_mxn": round(float(m["total_kwh"]) * tarifa, 2),
                 }
-                for m in sorted(monthly_map.values(), key=lambda x: x["mes"])
+                for m in monthly_db_rows
             ]
+
+            chart_daily_rows = daily_rows
+            if dias_rango == 1:
+                chart_utc_ini = utc_end - timedelta(days=7)
+                cur.execute(
+                    """
+                    SELECT
+                        DATE(timestamp - interval '6 hours') AS dia,
+                        COALESCE(MAX(total_kwh_hoy), 0) AS total_kwh,
+                        COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
+                        COALESCE(MAX(solis_kwh), 0) AS solis_kwh
+                    FROM mediciones
+                    WHERE timestamp >= %s AND timestamp < %s
+                    GROUP BY DATE(timestamp - interval '6 hours')
+                    ORDER BY dia ASC;
+                    """,
+                    (chart_utc_ini, utc_end),
+                )
+                chart_daily_rows = cur.fetchall()
 
             if dias_rango <= 3:
                 cur.execute(
@@ -1067,6 +1192,16 @@ def api_solar_dashboard(
         for r in daily_rows
     ]
 
+    chart_daily_list = [
+        {
+            "dia": r["dia"].isoformat(),
+            "total_kwh": round(float(r["total_kwh"]), 2),
+            "growatt_kwh": round(float(r["growatt_kwh"]), 2),
+            "solis_kwh": round(float(r["solis_kwh"]), 2),
+        }
+        for r in chart_daily_rows
+    ]
+
     power_series = {
         "granularity": "5min" if dias_rango <= 3 else ("hourly_avg" if dias_rango <= 14 else "daily_peak"),
         "labels": [r["label"] for r in power_rows],
@@ -1128,6 +1263,7 @@ def api_solar_dashboard(
         },
         "power_series": power_series,
         "daily": daily_list,
+        "chart_daily": chart_daily_list,
         "monthly": monthly_list,
     }
 

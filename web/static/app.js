@@ -348,6 +348,16 @@
     const estKwh = Number(ac.estimado_hoy_kwh || hoyKwh);
     const avgHistKwh = Number(ac.avg_hist_kwh || 0);
     const liveW = Number(ac.live_w ?? state.dashboard?.live?.total_w ?? 0);
+    const hoyLoadFactor = Number(ac.hoy_load_factor || 1.0);
+    const pred = ac.prediccion || null;
+
+    if (pred) {
+      $('ac-pred-title').textContent = `🌤️ ${pred.titulo || 'Predicción de uso (UV + Temp)'}`;
+      $('ac-pred-weather').textContent = `${fmtNum(pred.temp_max, 1)}°C · UV ${fmtNum(pred.uv_max, 1)}`;
+    } else {
+      $('ac-pred-title').textContent = '🌤️ Predicción de uso (UV + Temp)';
+      $('ac-pred-weather').textContent = '--°C · UV --';
+    }
 
     const badge = $('ac-live-status');
     badge.className = 'status-pill';
@@ -360,20 +370,19 @@
       $('ac-sel-now-sub').textContent = 'agrega climas arriba para calcular';
       $('ac-sel-now-bar').style.width = '0%';
       $('ac-sel-now-note').textContent = `Producción acumulada hoy: ${fmtNum(hoyKwh, 2)} kWh`;
-      $('ac-sel-est').textContent = '0h 00m';
-      $('ac-sel-est-sub').textContent = 'sin consumo seleccionado';
+      $('ac-sel-est').textContent = pred ? fmtHours(pred.uso_esperado_h) : '0h 00m';
+      $('ac-sel-est-sub').textContent = pred ? `${pred.nivel_calor} (elige climas arriba)` : 'sin consumo seleccionado';
       $('ac-sel-est-bar').style.width = '0%';
       $('ac-sel-hist-hours').textContent = 'Selecciona 1 o más climas arriba';
     } else {
-      const nowHours = hoyKwh / totalKw;
-      const estHours = estKwh / totalKw;
-      const histHours = avgHistKwh / totalKw;
+      const hoyKwAdj = totalKw * hoyLoadFactor;
+      const nowHours = hoyKwh / hoyKwAdj;
 
-      if (liveW >= totalKw * 1000) {
+      if (liveW >= hoyKwAdj * 1000) {
         badge.classList.add('live');
         badge.textContent = `Cubre tu selección en vivo (${fmtInt(liveW)} W)`;
       } else if (liveW > 0) {
-        const coverPct = Math.round((liveW / (totalKw * 1000)) * 100);
+        const coverPct = Math.round((liveW / (hoyKwAdj * 1000)) * 100);
         badge.classList.add('warn');
         badge.textContent = `Apoyo solar en vivo: ${coverPct}% (${fmtInt(liveW)} W)`;
       } else {
@@ -382,16 +391,33 @@
       }
 
       const unitWord = totalUnits === 1 ? 'clima' : 'climas';
-      $('ac-sel-load-detail').textContent = `${totalUnits} ${unitWord} · ${fmtNum(totalKw, 2)} kW`;
+      const factorPct = Math.round((hoyLoadFactor - 1) * 100);
+      const factorTag = factorPct !== 0 ? ` (${factorPct > 0 ? '+' : ''}${factorPct}% por calor/UV)` : '';
+      $('ac-sel-load-detail').textContent = `${totalUnits} ${unitWord} · ${fmtNum(hoyKwAdj, 2)} kW${factorTag}`;
       $('ac-sel-now').textContent = fmtHours(nowHours);
       $('ac-sel-now-sub').textContent = 'cubiertos con lo generado hoy';
       $('ac-sel-now-bar').style.width = `${Math.min(100, (nowHours / 19) * 100).toFixed(1)}%`;
       $('ac-sel-now-note').textContent = `Energía acumulada hoy: ${fmtNum(hoyKwh, 2)} kWh`;
 
-      $('ac-sel-est').textContent = fmtHours(estHours);
-      $('ac-sel-est-sub').textContent = `con cierre estimado de ${fmtNum(estKwh, 1)} kWh`;
-      $('ac-sel-est-bar').style.width = `${Math.min(100, (estHours / 19) * 100).toFixed(1)}%`;
-      $('ac-sel-hist-hours').textContent = `Promedio otros días (${ac.dias_hist || 0}d): ${fmtHours(histHours)} con esta combinación`;
+      const predHours = pred ? Number(pred.uso_esperado_h || 0) : 12;
+      const predLoadFactor = pred ? Number(pred.load_factor || 1.0) : hoyLoadFactor;
+      const predKw = totalKw * predLoadFactor;
+      const kwhUsoPred = predHours * predKw;
+      const solarEstKwh = pred ? Number(pred.solar_estimado_kwh || estKwh) : estKwh;
+      const coveredHours = solarEstKwh / predKw;
+      const coverPct = kwhUsoPred > 0 ? Math.round((solarEstKwh / kwhUsoPred) * 100) : 0;
+
+      $('ac-sel-est').textContent = fmtHours(predHours);
+      $('ac-sel-est-sub').textContent = `${pred?.nivel_calor || 'Demanda estimada'} · consume ~${fmtNum(kwhUsoPred, 1)} kWh (${fmtNum(predKw, 2)} kW)`;
+      $('ac-sel-est-bar').style.width = `${Math.min(100, coverPct)}%`;
+
+      if (coverPct >= 100) {
+        const excedente = solarEstKwh - kwhUsoPred;
+        $('ac-sel-hist-hours').textContent = `Solar estimado (${fmtNum(solarEstKwh, 1)} kWh) cubre 100% del uso y sobran +${fmtNum(excedente, 1)} kWh`;
+      } else {
+        const horasRed = Math.max(0, predHours - coveredHours);
+        $('ac-sel-hist-hours').textContent = `Solar (${fmtNum(solarEstKwh, 1)} kWh) cubre ${fmtHours(coveredHours)} (${coverPct}%) · ~${fmtHours(horasRed)} de red CFE`;
+      }
     }
 
     $('ac-proj-kwh').textContent = `Cierre estimado hoy: ${fmtNum(estKwh, 1)} kWh`;
@@ -603,13 +629,14 @@
 
     $('energy-mode-daily').classList.toggle('active', !isMonthly);
     $('energy-mode-monthly').classList.toggle('active', isMonthly);
+    const showingLast7 = !isMonthly && (data.range?.days === 1) && ((data.chart_daily || []).length > 1);
     $('energy-subtitle').textContent = isMonthly
-      ? 'Acumulado mensual por inversor (kWh)'
-      : 'Producción diaria por inversor (kWh)';
+      ? 'Acumulado mensual completo por inversor (kWh)'
+      : (showingLast7 ? 'Últimos 7 días por inversor (kWh)' : 'Producción diaria en el rango seleccionado (kWh)');
 
     const rows = isMonthly
-      ? [...(data.monthly || [])].reverse()
-      : [...(data.daily || [])].reverse();
+      ? [...(data.monthly || [])]
+      : [...(data.chart_daily || data.daily || [])];
 
     const labels = rows.map((r) => (isMonthly ? r.mes : r.dia.slice(5)));
     const gData = rows.map((r) => Number(r.growatt_kwh || 0));
@@ -775,7 +802,7 @@
       return;
     }
     empty.classList.add('hidden');
-    tbody.innerHTML = dailyRows
+    tbody.innerHTML = [...dailyRows].reverse()
       .map(
         (r) => `
       <tr>
