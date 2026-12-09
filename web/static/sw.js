@@ -1,8 +1,8 @@
-const CACHE_NAME = 'solar-ui-v15';
+const CACHE_NAME = 'solar-ui-v16';
 const STATIC_ASSETS = [
   '/',
-  '/static/styles.css',
-  '/static/app.js',
+  '/static/styles.css?v=16',
+  '/static/app.js?v=16',
   '/static/icon-192.png',
   '/static/icon-512.png',
   '/manifest.json'
@@ -31,7 +31,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
         if (res && res.status === 200 && url.origin === self.location.origin) {
           const clone = res.clone();

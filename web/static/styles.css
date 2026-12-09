@@ -1360,6 +1360,60 @@ select.input:focus {
   margin-top: 2px;
 }
 
+/* ==================== CFE 1CNO TARIFF BREAKDOWN ==================== */
+.cfe-tariff-card {
+  margin-bottom: 22px;
+}
+
+.cfe-calc-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.cfe-calc-equation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.cfe-calc-result {
+  font-weight: 800;
+  color: var(--emerald-deep);
+}
+
+.cfe-tier-chips {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cfe-tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.cfe-admin-box {
+  margin-top: 18px;
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
 /* ==================== KPI STRIP ==================== */
 .kpi-strip {
   display: grid;

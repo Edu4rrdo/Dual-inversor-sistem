@@ -202,6 +202,14 @@
     if (previewEl) {
       previewEl.textContent = `Meta activa hoy: ${fmtNum(cfg.meta_diaria_kwh, 1)} kWh (${cfg.temporada || 'verano'}) — ${cfg.meta_motivo || ''}`;
     }
+    const cfeEl = $('admin-cfe-status');
+    const cfeAct = cfg.cfe_tarifa_actual;
+    if (cfeEl && cfeAct?.cuotas) {
+      const c = cfeAct.cuotas;
+      const ci = cfeAct.cuotas_con_iva || {};
+      const actTag = cfeAct.actualizado_en ? ` · Act. ${cfeAct.actualizado_en}` : '';
+      cfeEl.textContent = `${cfeAct.temporada_label || '1CNO'} (${cfeAct.tarifa_anio || ''}-${String(cfeAct.tarifa_mes || '').padStart(2, '0')}): Básico $${fmtNum(c.basico, 3)} ($${fmtNum(ci.basico, 2)} c/IVA) · Int $${fmtNum(c.intermedio_1, 3)} ($${fmtNum(ci.intermedio_1, 2)} c/IVA) · Exc $${fmtNum(c.excedente, 3)} ($${fmtNum(ci.excedente, 2)} c/IVA)${actTag}`;
+    }
   }
 
   // ==================== DATE RANGES ====================
@@ -284,7 +292,7 @@
       renderLiveAndGoal(data);
       renderTodayPowerChart(data);
       renderAcEstimator(data.ac_estimator, data.weather);
-      renderSolarForecast(data.solar_forecast);
+      renderSolarForecast(data.solar_forecast, data.config);
       renderInverterHealth(data.inverter_health);
       renderSummaryKpis(data);
       renderPowerChart(data.power_series);
@@ -494,7 +502,9 @@
     $('meta-target-kwh').textContent = isAutoGoal
       ? `de ${fmtNum(metaKwh, 1)} kWh estimados`
       : `de ${fmtNum(metaKwh, 1)} kWh`;
-    $('hoy-ahorro-mxn').textContent = `${fmtMoney(live.hoy_ahorro_mxn)} hoy`;
+    const cfeHoy = cfg.cfe_tarifa_actual || {};
+    const rateHoy = Number(cfeHoy.tarifa_efectiva_kwh || cfeHoy.precio_excedente_con_iva || cfg.tarifa_mxn_kwh || 0);
+    $('hoy-ahorro-mxn').textContent = `${fmtMoney(live.hoy_ahorro_mxn)} hoy · 1CNO ($${fmtNum(rateHoy, 2)}/kWh)`;
     $('ayer-total-kwh').textContent = `${fmtNum(live.ayer_total_kwh, 2)} kWh`;
 
     const winStart = live.hoy_inicio_sol || '--:--';
@@ -533,9 +543,90 @@
     const tempLabel = sum.cfe_temporada_label || (sum.cfe_temporada === 'VERANO' ? 'Verano' : 'Fuera Verano');
     const effRate = Number(sum.tarifa_efectiva_kwh ?? cfg.tarifa_mxn_kwh ?? 0);
     $('sum-tarifa-note').textContent = `Tarifa 1CNO (${tempLabel}) · Prom. $${fmtNum(effRate, 2)}/kWh`;
+    renderCfeTariffCard(data);
 
     $('sum-co2-kg').textContent = `${fmtNum(sum.co2_evitado_kg, 1)} kg`;
     $('sum-solar-hours').textContent = `${fmtNum(sum.horas_sol_rango || 0, 1)} h solares · ${fmtInt(sum.lecturas_rango || 0)} lecturas`;
+  }
+
+  function renderCfeTariffCard(data) {
+    const cfe = data?.summary?.cfe_tarifa || data?.config?.cfe_tarifa_actual;
+    const badgeEl = $('cfe-tariff-badge');
+    const stripEl = $('cfe-tiers-strip');
+    const boxEl = $('cfe-calc-breakdown');
+    if (!cfe || !stripEl || !boxEl) return;
+
+    const mesesCortos = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const mesNom = cfe.tarifa_mes ? (mesesCortos[Number(cfe.tarifa_mes) - 1] || cfe.tarifa_mes) : '';
+    const periodoStr = mesNom && cfe.tarifa_anio ? `${mesNom} ${cfe.tarifa_anio}` : '';
+    const esVer = Boolean(cfe.es_verano ?? (cfe.temporada === 'VERANO'));
+    const tempLabel = cfe.temporada_label || (esVer ? 'Verano' : 'Fuera Verano');
+    const fuenteTag = cfe.tarifa_fuente === 'CFE_SCRAPER' ? 'Oficial CFE' : 'Respaldo BD';
+
+    if (badgeEl) {
+      badgeEl.className = `badge-soft num ${esVer ? 'amber' : 'sky'}`;
+      badgeEl.textContent = `${esVer ? '☀️' : '❄️'} ${tempLabel}${periodoStr ? ` · ${periodoStr}` : ''} (${fuenteTag})`;
+    }
+
+    const subEl = $('cfe-tariff-subtitle');
+    if (subEl) {
+      const limText = esVer
+        ? 'Escalones verano (bimestre 60d): 300 / 300 / 300 kWh + excedente'
+        : 'Escalones fuera de verano (bimestre 60d): 150 / 125 / 275 kWh + excedente';
+      const syncText = cfe.actualizado_en ? ` · Sincronizada: ${cfe.actualizado_en}` : '';
+      subEl.textContent = `${limText} · IVA 16%${syncText}`;
+    }
+
+    const c = cfe.cuotas || {};
+    const ci = cfe.cuotas_con_iva || {};
+    const tiles = esVer
+      ? [
+          { lbl: 'Básico (0–300 kWh/bim)', val: `$${fmtNum(ci.basico, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.basico, 3)}` },
+          { lbl: 'Intermedio Bajo', val: `$${fmtNum(ci.intermedio_1, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.intermedio_1, 3)}` },
+          { lbl: 'Intermedio Alto', val: `$${fmtNum(ci.intermedio_2, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.intermedio_2, 3)}` },
+          { lbl: 'Excedente (>900 kWh)', val: `$${fmtNum(ci.excedente, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.excedente, 3)}`, emerald: true },
+        ]
+      : [
+          { lbl: 'Básico (0–150 kWh/bim)', val: `$${fmtNum(ci.basico, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.basico, 3)}` },
+          { lbl: 'Intermedio (151–550 kWh)', val: `$${fmtNum(ci.intermedio_1, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.intermedio_1, 3)}` },
+          { lbl: 'Excedente (>550 kWh)', val: `$${fmtNum(ci.excedente, 3)} /kWh`, sub: `Sin IVA: $${fmtNum(c.excedente, 3)}` },
+          { lbl: 'Tarifa Efectiva del Lapso', val: `$${fmtNum(cfe.tarifa_efectiva_kwh, 2)} /kWh`, sub: `Ahorro marginal c/IVA`, emerald: true },
+        ];
+
+    stripEl.innerHTML = tiles.map((t) => `
+      <div class="odometer-item">
+        <div class="odometer-lbl">${escapeHtml(t.lbl)}</div>
+        <div class="odometer-val num"${t.emerald ? ' style="color:var(--emerald-deep)"' : ''}>${escapeHtml(t.val)}</div>
+        <div class="odometer-sub num">${escapeHtml(t.sub)}</div>
+      </div>
+    `).join('');
+
+    const sinMxn = fmtMoney(cfe.costo_sin_paneles_mxn || 0);
+    const conMxn = fmtMoney(cfe.costo_con_paneles_mxn || 0);
+    const ahoMxn = fmtMoney(cfe.ahorro_mxn || 0);
+    const totalRedSin = fmtNum((cfe.kwh_red_base || 0) + (cfe.kwh_solar || 0), 1);
+    const redBase = fmtNum(cfe.kwh_red_base || 0, 1);
+    const desglose = cfe.desglose_ahorro || [];
+
+    const chipsHtml = desglose.length
+      ? `<div class="cfe-tier-chips">${desglose.map((b) => `
+          <span class="cfe-tier-chip num">
+            <strong>${escapeHtml(b.nombre)}:</strong>
+            ${fmtNum(b.kwh, 2)} kWh × $${fmtNum(b.precio_con_iva, 3)} = <strong>${fmtMoney(b.ahorro_mxn)}</strong>
+          </span>
+        `).join('')}</div>`
+      : '';
+
+    boxEl.innerHTML = `
+      <div class="cfe-calc-equation num">
+        <span>Recibo sin paneles (${totalRedSin} kWh en ${cfe.dias_lapso || 1}d): <strong>${sinMxn}</strong></span>
+        <span>−</span>
+        <span>Con paneles (base red ${redBase} kWh): <strong>${conMxn}</strong></span>
+        <span>=</span>
+        <span class="cfe-calc-result">Ahorro real: ${ahoMxn} ($${fmtNum(cfe.tarifa_efectiva_kwh || 0, 2)}/kWh prom.)</span>
+      </div>
+      ${chipsHtml}
+    `;
   }
 
   // ==================== CHARTS (LIGHT MODE) ====================
@@ -752,10 +843,17 @@
     return `${wd} ${d}`;
   }
 
-  function renderSolarForecast(forecast) {
+  function renderSolarForecast(forecast, cfg) {
     const grid = $('forecast-7d-grid');
     const pill = $('soiling-status-pill');
     const banner = $('soiling-alert-banner');
+    const subEl = $('forecast-7d-subtitle');
+    if (subEl) {
+      const cfeAct = cfg?.cfe_tarifa_actual || {};
+      const tLbl = cfeAct.temporada_label || '1CNO';
+      const rate7d = Number(cfeAct.tarifa_efectiva_kwh || cfeAct.precio_excedente_con_iva || cfg?.tarifa_mxn_kwh || 0);
+      subEl.textContent = `Horas Sol Pico (HSP), generación esperada y ahorro real con Tarifa CFE 1CNO (${tLbl} · ~$${fmtNum(rate7d, 2)}/kWh c/IVA).`;
+    }
     if (!forecast) {
       if (grid) grid.innerHTML = '';
       return;
@@ -868,7 +966,7 @@
         <div class="odometer-item">
           <div class="odometer-lbl">Ahorro de por Vida</div>
           <div class="odometer-val num" style="color:var(--emerald-deep)">${fmtMoney(odo.ahorro_vida_mxn || 0)}</div>
-          <div class="odometer-sub num">${fmtNum(odo.total_mwh || 0, 2)} MWh generados</div>
+          <div class="odometer-sub num">${fmtNum(odo.total_mwh || 0, 2)} MWh · Tarifa 1CNO (~$${fmtNum(odo.tarifa_efectiva_vida_kwh || 0, 2)}/kWh)</div>
         </div>
         <div class="odometer-item">
           <div class="odometer-lbl">CO₂ Evitado Total</div>
@@ -1470,6 +1568,30 @@
         showAlert(msgEl, err.message, true);
       }
     });
+
+    // Admin manual CFE 1CNO sync
+    if ($('btn-sync-cfe-now')) {
+      $('btn-sync-cfe-now').addEventListener('click', async () => {
+        const btn = $('btn-sync-cfe-now');
+        const msgEl = $('settings-msg');
+        btn.disabled = true;
+        btn.textContent = 'Sincronizando...';
+        try {
+          const res = await api('/api/cfe/sync', { method: 'POST' });
+          if (res.ok) {
+            showAlert(msgEl, 'Tarifa CFE 1CNO sincronizada desde el portal oficial.');
+          } else {
+            showAlert(msgEl, 'Portal CFE sin respuesta; se mantiene el último registro guardado.', true);
+          }
+          await loadDashboard();
+        } catch (err) {
+          showAlert(msgEl, err.message, true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '↻ Sincronizar tarifa CFE';
+        }
+      });
+    }
 
     // Admin create user
     $('form-create-user').addEventListener('submit', async (e) => {

@@ -533,6 +533,8 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    elif request.url.path == "/" or request.url.path.startswith("/static/") or request.url.path == "/sw.js":
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -1669,6 +1671,7 @@ def api_solar_dashboard(
             "total_kwh": odo_total,
             "total_mwh": round(odo_total / 1000.0, 2),
             "ahorro_vida_mxn": round(odo_total * tarifa_odo, 2),
+            "tarifa_efectiva_vida_kwh": round(tarifa_odo, 2),
             "co2_vida_ton": round((odo_total * CO2_KG_PER_KWH) / 1000.0, 2),
         },
     }

@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=16" defer></script>
 </head>
 <body>
 
@@ -321,7 +321,7 @@
             <div>
               <div class="card-eyebrow">Proyección climática · 6.6 kWp (PR 80%)</div>
               <h2 class="card-title">Pronóstico Solar 7 Días</h2>
-              <p class="card-subtitle">Horas Sol Pico (HSP), generación esperada y ahorro estimado en Boca del Río.</p>
+              <p id="forecast-7d-subtitle" class="card-subtitle">Horas Sol Pico (HSP), generación esperada y ahorro real con Tarifa CFE 1CNO en Boca del Río.</p>
             </div>
             <span id="soiling-status-pill" class="badge-soft emerald num">Calibración activa</span>
           </div>
@@ -446,6 +446,22 @@
               </div>
             </article>
           </section>
+
+          <!-- Official CFE 1CNO Tariff Tiers & Savings Breakdown -->
+          <article class="card cfe-tariff-card" id="cfe-tariff-card">
+            <div class="card-header">
+              <div>
+                <div class="card-eyebrow">Tarifa oficial CFE · Veracruz (IVA 16% incluido)</div>
+                <h2 class="card-title">Tarifa CFE 1CNO y Cálculo de Ahorro</h2>
+                <p id="cfe-tariff-subtitle" class="card-subtitle">Cuotas vigentes extraídas del portal de CFE y cálculo escalonado aplicado a tu producción solar.</p>
+              </div>
+              <span id="cfe-tariff-badge" class="badge-soft emerald num">Tarifa 1CNO</span>
+            </div>
+
+            <div id="cfe-tiers-strip" class="odometer-strip"></div>
+
+            <div id="cfe-calc-breakdown" class="cfe-calc-box"></div>
+          </article>
 
           <!-- Range Charts & Breakdown -->
           <div class="section-stack">
@@ -677,6 +693,16 @@
 
               <button id="btn-settings-submit" class="btn btn-primary" type="submit">Guardar configuración</button>
             </form>
+
+            <div class="cfe-admin-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:13px;font-weight:700;color:var(--text);">Tarifa oficial CFE 1CNO (Veracruz)</div>
+                  <div id="admin-cfe-status" class="card-subtitle" style="margin-top:2px;">Sincronización automática mensual (día 2 de cada mes).</div>
+                </div>
+                <button id="btn-sync-cfe-now" class="btn btn-outline btn-sm" type="button">↻ Sincronizar tarifa CFE</button>
+              </div>
+            </div>
           </article>
         </div>
 
