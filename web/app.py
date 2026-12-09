@@ -1205,7 +1205,7 @@ def api_solar_dashboard(
                 ) d_all
                 GROUP BY TO_CHAR(dia, 'YYYY-MM')
                 ORDER BY mes DESC
-                LIMIT 12;
+                LIMIT 120;
                 """
             )
             monthly_db_rows = list(reversed(cur.fetchall()))
@@ -1232,7 +1232,7 @@ def api_solar_dashboard(
                         COALESCE(MAX(growatt_kwh), 0) AS growatt_kwh,
                         COALESCE(MAX(solis_kwh), 0) AS solis_kwh
                     FROM mediciones
-                    WHERE timestamp >= %s AND timestamp < %s
+                    WHERE timestamp >= %s AND timestamp < %s AND total_w > 0
                     GROUP BY DATE(timestamp - interval '6 hours')
                     ORDER BY dia ASC;
                     """,
@@ -1278,7 +1278,7 @@ def api_solar_dashboard(
                         ROUND(MAX(growatt_w)::numeric, 1) AS growatt_w,
                         ROUND(MAX(solis_w)::numeric, 1) AS solis_w
                     FROM mediciones
-                    WHERE timestamp >= %s AND timestamp < %s
+                    WHERE timestamp >= %s AND timestamp < %s AND total_w > 0
                     GROUP BY DATE(timestamp - interval '6 hours')
                     ORDER BY DATE(timestamp - interval '6 hours') ASC;
                     """,
@@ -1681,7 +1681,7 @@ def api_export_csv(
                         MAX(CASE WHEN total_w > 0 THEN TO_CHAR(timestamp - interval '6 hours', 'HH24:MI') END) AS fin_sol,
                         COUNT(*) AS muestras
                     FROM mediciones
-                    WHERE timestamp >= %s AND timestamp < %s
+                    WHERE timestamp >= %s AND timestamp < %s AND total_w > 0
                     GROUP BY DATE(timestamp - interval '6 hours')
                     ORDER BY dia ASC;
                     """,
