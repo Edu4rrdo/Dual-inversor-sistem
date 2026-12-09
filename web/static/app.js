@@ -1098,8 +1098,27 @@
           },
           tooltip: {
             ...lightTooltip,
+            footerColor: '#0f172a',
+            footerMarginTop: 8,
+            footerFont: { size: 12.5, weight: '700' },
             callbacks: {
               label: (item) => ` ${item.dataset.label}: ${fmtNum(item.parsed.y, 2)} kWh`,
+              footer: (items) => {
+                if (!items || !items.length) return '';
+                const idx = items[0].dataIndex;
+                const row = rows[idx] || {};
+                const total = items.reduce((acc, it) => acc + Number(it.parsed?.y || 0), 0);
+                const lines = [`Total: ${fmtNum(total, 2)} kWh`];
+                const tarifa = Number(state.config?.tarifa_mxn || 0);
+                const ahorro = row.ahorro_mxn != null
+                  ? Number(row.ahorro_mxn)
+                  : (tarifa > 0 ? total * tarifa : null);
+                if (ahorro != null) {
+                  const extra = isMonthly && row.dias ? ` (${row.dias} días)` : '';
+                  lines.push(`Ahorro: ${fmtMoney(ahorro)}${extra}`);
+                }
+                return lines;
+              },
             },
           },
         },
