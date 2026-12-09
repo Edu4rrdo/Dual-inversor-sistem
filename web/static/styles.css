@@ -1414,6 +1414,71 @@ select.input:focus {
   border: 1px solid var(--border);
 }
 
+.cfe-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.cfe-season-panel {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 15px 17px;
+}
+
+.cfe-season-panel.summer {
+  border-top: 3px solid var(--amber);
+}
+
+.cfe-season-panel.winter {
+  border-top: 3px solid var(--sky);
+}
+
+.cfe-season-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.cfe-season-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.cfe-season-rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.cfe-season-rates span {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 9px;
+}
+
+.cfe-season-totals {
+  font-size: 13px;
+  color: var(--text-secondary);
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+@media (max-width: 980px) {
+  .cfe-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ==================== KPI STRIP ==================== */
 .kpi-strip {
   display: grid;

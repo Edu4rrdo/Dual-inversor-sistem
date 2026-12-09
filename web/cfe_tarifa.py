@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 DEFAULT_IVA = 0.16
 DEFAULT_CONSUMO_RED_DIARIO_KWH = 11.6
@@ -247,4 +247,188 @@ def calcular_ahorro_solar_lapso(
             "excedente": round(p_exc * (1.0 + iva), 3),
         },
         "desglose_ahorro": desglose_ahorro,
+    }
+
+
+def calcular_ahorro_solar_rango_diario(
+    daily_rows: List[dict],
+    tarifas_por_mes: Dict[tuple, dict],
+    tarifa_fallback: dict,
+    dias_fallback: int = 1,
+    consumo_red_diario: float = DEFAULT_CONSUMO_RED_DIARIO_KWH,
+) -> Dict[str, object]:
+    """
+    Calcula el ahorro real separando los meses/días de Verano (Abr–Sep) y Fuera de Verano (Oct–Mar).
+    Aplica a cada mes sus cuotas oficiales de CFE y luego suma ambos tramos.
+    """
+    if not daily_rows:
+        base = calcular_ahorro_solar_lapso(
+            0.0,
+            consumo_red_diario * max(int(dias_fallback), 1),
+            max(int(dias_fallback), 1),
+            tarifa_fallback,
+        )
+        base["es_mixto"] = False
+        base["por_temporada"] = None
+        return base
+
+    # Agrupar generación diaria dentro del rango por (año, mes)
+    mensual: Dict[tuple, Dict[str, object]] = {}
+    for row in daily_rows:
+        dia_val = row["dia"]
+        clave = (int(dia_val.year), int(dia_val.month))
+        if clave not in mensual:
+            mensual[clave] = {"dias": 0, "kwh": 0.0}
+        mensual[clave]["dias"] = int(mensual[clave]["dias"]) + 1
+        mensual[clave]["kwh"] = float(mensual[clave]["kwh"]) + float(row["total_kwh"] or 0.0)
+
+    def _nuevo_bucket(es_ver: bool) -> Dict[str, object]:
+        return {
+            "es_verano": es_ver,
+            "temporada": "VERANO" if es_ver else "FUERA_DE_VERANO",
+            "temporada_label": "Verano" if es_ver else "Fuera Verano",
+            "dias": 0,
+            "kwh_solar": 0.0,
+            "kwh_red_base": 0.0,
+            "costo_sin_paneles_mxn": 0.0,
+            "costo_con_paneles_mxn": 0.0,
+            "ahorro_mxn": 0.0,
+            "meses": [],
+            "tarifa_ref": None,
+            "bloques_map": {},
+        }
+
+    buckets = {"verano": _nuevo_bucket(True), "fuera_verano": _nuevo_bucket(False)}
+
+    for (yr, mo) in sorted(mensual.keys()):
+        m_info = mensual[(yr, mo)]
+        m_dias = int(m_info["dias"])
+        m_kwh = float(m_info["kwh"])
+        tar = tarifas_por_mes.get((yr, mo), tarifa_fallback)
+        res_m = calcular_ahorro_solar_lapso(
+            m_kwh, consumo_red_diario * m_dias, m_dias, tar
+        )
+
+        b_key = "verano" if res_m["es_verano"] else "fuera_verano"
+        b = buckets[b_key]
+        b["dias"] = int(b["dias"]) + m_dias
+        b["kwh_solar"] = float(b["kwh_solar"]) + float(res_m["kwh_solar"])
+        b["kwh_red_base"] = float(b["kwh_red_base"]) + float(res_m["kwh_red_base"])
+        b["costo_sin_paneles_mxn"] = float(b["costo_sin_paneles_mxn"]) + float(res_m["costo_sin_paneles_mxn"])
+        b["costo_con_paneles_mxn"] = float(b["costo_con_paneles_mxn"]) + float(res_m["costo_con_paneles_mxn"])
+        b["ahorro_mxn"] = float(b["ahorro_mxn"]) + float(res_m["ahorro_mxn"])
+        b["meses"].append(f"{yr}-{mo:02d}")
+        b["tarifa_ref"] = res_m
+
+        b_map = b["bloques_map"]
+        for item in res_m["desglose_ahorro"]:
+            nombre = str(item["nombre"])
+            if nombre not in b_map:
+                b_map[nombre] = {"nombre": nombre, "kwh": 0.0, "ahorro_mxn": 0.0}
+            b_map[nombre]["kwh"] += float(item["kwh"])
+            b_map[nombre]["ahorro_mxn"] += float(item["ahorro_mxn"])
+
+    def _finalizar_bucket(b: Dict[str, object]) -> Optional[Dict[str, object]]:
+        if int(b["dias"]) == 0:
+            return None
+        kwh_s = round(float(b["kwh_solar"]), 2)
+        aho = round(float(b["ahorro_mxn"]), 2)
+        tar_eff = round(aho / kwh_s, 2) if kwh_s > 0 else 0.0
+        ref = b["tarifa_ref"] or {}
+        desglose = []
+        for item in b["bloques_map"].values():
+            ik = round(float(item["kwh"]), 2)
+            ia = round(float(item["ahorro_mxn"]), 2)
+            if ik > 0:
+                desglose.append(
+                    {
+                        "nombre": item["nombre"],
+                        "kwh": ik,
+                        "precio_con_iva": round(ia / ik, 3),
+                        "ahorro_mxn": ia,
+                    }
+                )
+        return {
+            "es_verano": bool(b["es_verano"]),
+            "temporada": b["temporada"],
+            "temporada_label": b["temporada_label"],
+            "dias": int(b["dias"]),
+            "meses": b["meses"],
+            "kwh_solar": kwh_s,
+            "kwh_red_base": round(float(b["kwh_red_base"]), 1),
+            "costo_sin_paneles_mxn": round(float(b["costo_sin_paneles_mxn"]), 2),
+            "costo_con_paneles_mxn": round(float(b["costo_con_paneles_mxn"]), 2),
+            "ahorro_mxn": aho,
+            "tarifa_efectiva_kwh": tar_eff,
+            "tarifa_anio": ref.get("tarifa_anio"),
+            "tarifa_mes": ref.get("tarifa_mes"),
+            "tarifa_fuente": ref.get("tarifa_fuente", "CFE_SCRAPER"),
+            "actualizado_en": ref.get("actualizado_en"),
+            "cuotas": ref.get("cuotas"),
+            "cuotas_con_iva": ref.get("cuotas_con_iva"),
+            "desglose_ahorro": desglose,
+        }
+
+    ver_out = _finalizar_bucket(buckets["verano"])
+    inv_out = _finalizar_bucket(buckets["fuera_verano"])
+    es_mixto = ver_out is not None and inv_out is not None
+
+    if not es_mixto:
+        unico = ver_out or inv_out
+        assert unico is not None
+        return {
+            "ahorro_mxn": unico["ahorro_mxn"],
+            "tarifa_efectiva_kwh": unico["tarifa_efectiva_kwh"],
+            "temporada": unico["temporada"],
+            "temporada_label": unico["temporada_label"],
+            "es_verano": unico["es_verano"],
+            "es_mixto": False,
+            "dias_lapso": unico["dias"],
+            "kwh_solar": unico["kwh_solar"],
+            "kwh_red_base": unico["kwh_red_base"],
+            "costo_sin_paneles_mxn": unico["costo_sin_paneles_mxn"],
+            "costo_con_paneles_mxn": unico["costo_con_paneles_mxn"],
+            "precio_excedente_con_iva": round(float(unico["cuotas_con_iva"]["excedente"]), 2),
+            "tarifa_anio": unico["tarifa_anio"],
+            "tarifa_mes": unico["tarifa_mes"],
+            "tarifa_fuente": unico["tarifa_fuente"],
+            "actualizado_en": unico["actualizado_en"],
+            "cuotas": unico["cuotas"],
+            "cuotas_con_iva": unico["cuotas_con_iva"],
+            "desglose_ahorro": unico["desglose_ahorro"],
+            "por_temporada": {"verano": ver_out, "fuera_verano": inv_out},
+        }
+
+    assert ver_out is not None and inv_out is not None
+    total_kwh = round(float(ver_out["kwh_solar"]) + float(inv_out["kwh_solar"]), 2)
+    total_aho = round(float(ver_out["ahorro_mxn"]) + float(inv_out["ahorro_mxn"]), 2)
+    total_eff = round(total_aho / total_kwh, 2) if total_kwh > 0 else 0.0
+
+    desglose_mixto = [
+        {**b, "nombre": f"Verano · {b['nombre']}"} for b in ver_out["desglose_ahorro"]
+    ] + [
+        {**b, "nombre": f"Fuera Verano · {b['nombre']}"} for b in inv_out["desglose_ahorro"]
+    ]
+
+    return {
+        "ahorro_mxn": total_aho,
+        "tarifa_efectiva_kwh": total_eff,
+        "temporada": "MIXTA",
+        "temporada_label": "Verano + Fuera Verano",
+        "es_verano": False,
+        "es_mixto": True,
+        "dias_lapso": int(ver_out["dias"]) + int(inv_out["dias"]),
+        "kwh_solar": total_kwh,
+        "kwh_red_base": round(float(ver_out["kwh_red_base"]) + float(inv_out["kwh_red_base"]), 1),
+        "costo_sin_paneles_mxn": round(float(ver_out["costo_sin_paneles_mxn"]) + float(inv_out["costo_sin_paneles_mxn"]), 2),
+        "costo_con_paneles_mxn": round(float(ver_out["costo_con_paneles_mxn"]) + float(inv_out["costo_con_paneles_mxn"]), 2),
+        "precio_excedente_con_iva": round(float(inv_out["cuotas_con_iva"]["excedente"]), 2),
+        "tarifa_anio": inv_out["tarifa_anio"],
+        "tarifa_mes": inv_out["tarifa_mes"],
+        "tarifa_fuente": inv_out["tarifa_fuente"],
+        "actualizado_en": inv_out["actualizado_en"],
+        "cuotas": inv_out["cuotas"],
+        "cuotas_con_iva": inv_out["cuotas_con_iva"],
+        "desglose_ahorro": desglose_mixto,
+        "por_temporada": {"verano": ver_out, "fuera_verano": inv_out},
     }

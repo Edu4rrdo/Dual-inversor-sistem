@@ -540,7 +540,9 @@
     $('sum-avg-w').textContent = `Prom. en sol: ${fmtInt(sum.avg_solar_w)} W (G: ${fmtInt(sum.avg_growatt_w)} / S: ${fmtInt(sum.avg_solis_w)})`;
 
     $('sum-ahorro-mxn').textContent = fmtMoney(sum.ahorro_mxn);
-    const tempLabel = sum.cfe_temporada_label || (sum.cfe_temporada === 'VERANO' ? 'Verano' : 'Fuera Verano');
+    const tempLabel = sum.cfe_temporada === 'MIXTA'
+      ? 'Mixta: Verano + Fuera'
+      : (sum.cfe_temporada_label || (sum.cfe_temporada === 'VERANO' ? 'Verano' : 'Fuera Verano'));
     const effRate = Number(sum.tarifa_efectiva_kwh ?? cfg.tarifa_mxn_kwh ?? 0);
     $('sum-tarifa-note').textContent = `Tarifa 1CNO (${tempLabel}) · Prom. $${fmtNum(effRate, 2)}/kWh`;
     renderCfeTariffCard(data);
@@ -556,6 +558,69 @@
     const boxEl = $('cfe-calc-breakdown');
     if (!cfe || !stripEl || !boxEl) return;
 
+    const esMixto = Boolean(cfe.es_mixto && cfe.por_temporada?.verano && cfe.por_temporada?.fuera_verano);
+    const subEl = $('cfe-tariff-subtitle');
+
+    if (esMixto) {
+      const ver = cfe.por_temporada.verano;
+      const inv = cfe.por_temporada.fuera_verano;
+
+      if (badgeEl) {
+        badgeEl.className = 'badge-soft amber num';
+        badgeEl.textContent = '☀️❄️ Mixta: Verano + Fuera Verano (Oficial CFE)';
+      }
+      if (subEl) {
+        subEl.textContent = `Lapso dividido por temporada: ${ver.dias} días en Verano (Abr–Sep) y ${inv.dias} días Fuera de Verano (Oct–Mar) con cuotas oficiales mensuales de CFE + IVA 16%.`;
+      }
+
+      const renderTramo = (tramo, esVerTramo) => {
+        const ci = tramo.cuotas_con_iva || {};
+        const ratesHtml = esVerTramo
+          ? `<span>Básico: <strong>$${fmtNum(ci.basico, 3)}</strong></span>
+             <span>Int. Bajo: <strong>$${fmtNum(ci.intermedio_1, 3)}</strong></span>
+             <span>Int. Alto: <strong>$${fmtNum(ci.intermedio_2, 3)}</strong></span>
+             <span>Excedente: <strong>$${fmtNum(ci.excedente, 3)}</strong></span>`
+          : `<span>Básico: <strong>$${fmtNum(ci.basico, 3)}</strong></span>
+             <span>Intermedio: <strong>$${fmtNum(ci.intermedio_1, 3)}</strong></span>
+             <span>Excedente: <strong>$${fmtNum(ci.excedente, 3)}</strong></span>`;
+        const chips = (tramo.desglose_ahorro || []).map((b) => `
+          <span class="cfe-tier-chip num">
+            <strong>${escapeHtml(b.nombre)}:</strong> ${fmtNum(b.kwh, 1)} kWh × $${fmtNum(b.precio_con_iva, 3)} = <strong>${fmtMoney(b.ahorro_mxn)}</strong>
+          </span>
+        `).join('');
+
+        return `
+          <div class="cfe-season-panel ${esVerTramo ? 'summer' : 'winter'}">
+            <div class="cfe-season-head">
+              <div class="cfe-season-title">${esVerTramo ? '☀️ Tramo Verano (Abr–Sep)' : '❄️ Tramo Fuera de Verano (Oct–Mar)'}</div>
+              <span class="badge-soft ${esVerTramo ? 'amber' : 'sky'} num">${tramo.dias} días · ${fmtNum(tramo.kwh_solar, 1)} kWh</span>
+            </div>
+            <div class="cfe-season-rates num">${ratesHtml}</div>
+            <div class="cfe-season-totals num">
+              Sin paneles (${fmtNum((tramo.kwh_red_base || 0) + (tramo.kwh_solar || 0), 1)} kWh): <strong>${fmtMoney(tramo.costo_sin_paneles_mxn)}</strong> − Con paneles: <strong>${fmtMoney(tramo.costo_con_paneles_mxn)}</strong> =
+              <span class="cfe-calc-result">${fmtMoney(tramo.ahorro_mxn)} ($${fmtNum(tramo.tarifa_efectiva_kwh, 2)}/kWh)</span>
+            </div>
+            ${chips ? `<div class="cfe-tier-chips">${chips}</div>` : ''}
+          </div>
+        `;
+      };
+
+      stripEl.className = 'cfe-split-grid';
+      stripEl.innerHTML = renderTramo(ver, true) + renderTramo(inv, false);
+
+      boxEl.innerHTML = `
+        <div class="cfe-calc-equation num">
+          <span>☀️ Ahorro Verano (<strong>${fmtMoney(ver.ahorro_mxn)}</strong>)</span>
+          <span>+</span>
+          <span>❄️ Ahorro Fuera Verano (<strong>${fmtMoney(inv.ahorro_mxn)}</strong>)</span>
+          <span>=</span>
+          <span class="cfe-calc-result">Ahorro Total Real: ${fmtMoney(cfe.ahorro_mxn)} ($${fmtNum(cfe.tarifa_efectiva_kwh, 2)}/kWh prom.)</span>
+        </div>
+      `;
+      return;
+    }
+
+    stripEl.className = 'odometer-strip';
     const mesesCortos = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
     const mesNom = cfe.tarifa_mes ? (mesesCortos[Number(cfe.tarifa_mes) - 1] || cfe.tarifa_mes) : '';
     const periodoStr = mesNom && cfe.tarifa_anio ? `${mesNom} ${cfe.tarifa_anio}` : '';
@@ -568,7 +633,6 @@
       badgeEl.textContent = `${esVer ? '☀️' : '❄️'} ${tempLabel}${periodoStr ? ` · ${periodoStr}` : ''} (${fuenteTag})`;
     }
 
-    const subEl = $('cfe-tariff-subtitle');
     if (subEl) {
       const limText = esVer
         ? 'Escalones verano (bimestre 60d): 300 / 300 / 300 kWh + excedente'

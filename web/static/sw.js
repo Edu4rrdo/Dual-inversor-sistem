@@ -1,8 +1,8 @@
-const CACHE_NAME = 'solar-ui-v16';
+const CACHE_NAME = 'solar-ui-v17';
 const STATIC_ASSETS = [
   '/',
-  '/static/styles.css?v=16',
-  '/static/app.js?v=16',
+  '/static/styles.css?v=17',
+  '/static/app.js?v=17',
   '/static/icon-192.png',
   '/static/icon-512.png',
   '/manifest.json'

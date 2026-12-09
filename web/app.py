@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from cfe_tarifa import (
     DEFAULT_CONSUMO_RED_DIARIO_KWH,
     calcular_ahorro_solar_lapso,
+    calcular_ahorro_solar_rango_diario,
     ensure_tarifas_table,
     es_temporada_verano,
     obtener_tarifa_vigente,
@@ -1410,12 +1411,12 @@ def api_solar_dashboard(
     ahorro_hoy_res = calcular_ahorro_solar_lapso(
         hoy_kwh_val, DEFAULT_CONSUMO_RED_DIARIO_KWH, 1, tarifa_hoy
     )
-    dias_efectivos = dias_con_datos if dias_con_datos > 0 else dias_rango
-    ahorro_rango_res = calcular_ahorro_solar_lapso(
-        rango_total_kwh,
-        DEFAULT_CONSUMO_RED_DIARIO_KWH * max(dias_efectivos, 1),
-        max(dias_efectivos, 1),
+    ahorro_rango_res = calcular_ahorro_solar_rango_diario(
+        daily_rows,
+        t_cache,
         tarifa_rango,
+        dias_fallback=dias_rango,
+        consumo_red_diario=DEFAULT_CONSUMO_RED_DIARIO_KWH,
     )
 
     live_data = None
