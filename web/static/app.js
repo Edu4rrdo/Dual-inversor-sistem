@@ -795,27 +795,85 @@
   function renderInverterHealth(health) {
     if (!health) return;
     const grid = health.red_cfe || {};
-    const pill = $('grid-voltage-pill');
+    const g = health.growatt || null;
+    const s = health.solis || null;
+    const odo = health.odometro_total || {};
+    const pill = $('health-simple-pill');
     const warn = $('grid-voltage-warning');
 
+    const gOnline = g ? Boolean(g.online) : false;
+    const sOnline = s ? Boolean(s.online) : false;
+    const gTemp = g?.temp_c ? Number(g.temp_c) : null;
+    const sTemp = s?.temp_c ? Number(s.temp_c) : null;
+    const hasAlarm = Boolean(g?.alarma_texto || s?.alarma_texto);
+    const highTemp = (gTemp && gTemp >= 68) || (sTemp && sTemp >= 68);
+    const gridIssue = grid.estado === 'critico' || grid.estado === 'alto' || grid.estado === 'bajo';
+
     if (pill) {
-      let cls = 'slate';
-      if (grid.estado === 'critico') cls = 'amber';
-      else if (grid.estado === 'alto' || grid.estado === 'bajo') cls = 'amber';
-      else if (grid.estado === 'normal') cls = 'emerald';
-      pill.className = `badge-soft num ${cls}`;
-      const fTxt = grid.frecuencia_hz ? ` · ${fmtNum(grid.frecuencia_hz, 2)} Hz` : '';
-      pill.textContent = grid.voltaje_v ? `Red CFE: ${fmtNum(grid.voltaje_v, 1)} V${fTxt}` : 'Red CFE: --';
+      if (!g && !s) {
+        pill.className = 'badge-soft slate';
+        pill.textContent = 'Esperando lecturas...';
+      } else if (hasAlarm || highTemp || grid.estado === 'critico') {
+        pill.className = 'badge-soft amber';
+        pill.textContent = grid.estado === 'critico' ? '⚠️ Voltaje CFE muy alto' : '⚠️ Revisar aviso';
+      } else if (gridIssue) {
+        pill.className = 'badge-soft amber';
+        pill.textContent = `⚡ Red CFE alta (${fmtNum(grid.voltaje_v, 1)} V)`;
+      } else if (!gOnline || !sOnline) {
+        pill.className = 'badge-soft amber';
+        pill.textContent = '⚠️ 1 inversor desconectado';
+      } else {
+        pill.className = 'badge-soft emerald';
+        pill.textContent = '✓ Todo operando bien';
+      }
     }
 
     if (warn) {
-      if (grid.estado === 'critico' || grid.estado === 'alto' || grid.estado === 'bajo') {
+      if (gridIssue) {
         warn.classList.remove('hidden');
-        warn.innerHTML = `<span>⚡ <strong>${escapeHtml(grid.aviso)}</strong> — ${grid.estado === 'critico' ? 'Muy cerca del límite de desconexión (~264 V).' : 'Se recomienda monitorear estabilidad de CFE.'}</span>`;
+        warn.innerHTML = `<span>⚡ <strong>${escapeHtml(grid.aviso)}</strong> — ${grid.estado === 'critico' ? 'Muy cerca del límite donde se protegen y apagan los inversores (~264 V).' : 'El voltaje de la calle está un poco arriba de lo normal (ideal 220–245 V).'}</span>`;
       } else {
         warn.classList.add('hidden');
         warn.innerHTML = '';
       }
+    }
+
+    const simpleEl = $('health-simple-strip');
+    if (simpleEl) {
+      const invVal = (g && s)
+        ? (gOnline && sOnline ? '✓ Ambos bien' : (!gOnline && !sOnline ? 'Offline' : '1 desconectado'))
+        : 'Sin datos';
+      const invSub = (gTemp || sTemp)
+        ? `Temp: Growatt ${gTemp ? fmtNum(gTemp, 0) : '--'}°C · Solis ${sTemp ? fmtNum(sTemp, 0) : '--'}°C`
+        : 'Sin lecturas de temperatura';
+
+      const gridVal = grid.voltaje_v ? `${fmtNum(grid.voltaje_v, 1)} V` : '-- V';
+      const gridSub = grid.estado === 'normal'
+        ? `Estable · ${fmtNum(grid.frecuencia_hz || 60, 1)} Hz`
+        : (grid.estado === 'alto' ? 'Algo elevado · vigilar' : (grid.estado === 'critico' ? 'Muy alto · riesgo corte' : (grid.aviso || '--')));
+
+      simpleEl.innerHTML = `
+        <div class="odometer-item">
+          <div class="odometer-lbl">Estado de Equipos</div>
+          <div class="odometer-val num">${escapeHtml(invVal)}</div>
+          <div class="odometer-sub num">${escapeHtml(invSub)}</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">Voltaje de Calle (CFE)</div>
+          <div class="odometer-val num">${escapeHtml(gridVal)}</div>
+          <div class="odometer-sub num">${escapeHtml(gridSub)}</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">Ahorro de por Vida</div>
+          <div class="odometer-val num" style="color:var(--emerald-deep)">${fmtMoney(odo.ahorro_vida_mxn || 0)}</div>
+          <div class="odometer-sub num">${fmtNum(odo.total_mwh || 0, 2)} MWh generados</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">CO₂ Evitado Total</div>
+          <div class="odometer-val num">${fmtNum(odo.co2_vida_ton || 0, 2)} ton</div>
+          <div class="odometer-sub num">Solis ${fmtInt(odo.solis_kwh || 0)} + Growatt ${fmtInt(odo.growatt_kwh || 0)} kWh</div>
+        </div>
+      `;
     }
 
     const renderInvBox = (key, diag, modelId, badgeId, bodyId, alarmId) => {
@@ -844,13 +902,13 @@
 
       const metrics = [
         { lbl: 'Red CFE (AC)', val: diag.vac ? `${fmtNum(diag.vac, 1)} V` : '--', sub: diag.iac !== null && diag.iac !== undefined ? `${fmtNum(diag.iac, 1)} A · ${fmtNum(diag.fac || 60, 2)} Hz` : '--' },
-        { lbl: 'String Solar DC', val: diag.vpv ? `${fmtNum(diag.vpv, 1)} V` : '--', sub: diag.ipv !== null && diag.ipv !== undefined ? `${fmtNum(diag.ipv, 1)} A · ${fmtInt(diag.ppv_w || 0)} W` : '--' },
-        { lbl: 'Eficiencia DC→AC', val: diag.eficiencia_pct ? `${fmtNum(diag.eficiencia_pct, 1)}%` : '--', sub: diag.carga_pct !== null && diag.carga_pct !== undefined ? `Carga: ${fmtNum(diag.carga_pct, 0)}%` : `PF ${fmtNum(diag.pf || 1, 2)}` },
-        { lbl: 'Temperatura', val: diag.temp_c ? `${fmtNum(diag.temp_c, 1)} °C` : '--', sub: diag.temp_c >= 65 ? 'Alta' : 'Normal' },
+        { lbl: 'Paneles (String DC)', val: diag.vpv ? `${fmtNum(diag.vpv, 1)} V` : '--', sub: diag.ipv !== null && diag.ipv !== undefined ? `${fmtNum(diag.ipv, 1)} A · ${fmtInt(diag.ppv_w || 0)} W` : '--' },
+        { lbl: 'Eficiencia DC→AC', val: diag.eficiencia_pct ? `${fmtNum(diag.eficiencia_pct, 1)}%` : '--', sub: diag.carga_pct !== null && diag.carga_pct !== undefined ? `Uso inversor: ${fmtNum(diag.carga_pct, 0)}%` : `PF ${fmtNum(diag.pf || 1, 2)}` },
+        { lbl: 'Temperatura', val: diag.temp_c ? `${fmtNum(diag.temp_c, 1)} °C` : '--', sub: diag.temp_c >= 68 ? 'Alta (revisar)' : 'Normal' },
         key === 'growatt'
-          ? { lbl: 'Aislamiento (ISO)', val: diag.iso_kohm ? `${fmtInt(diag.iso_kohm)} kΩ` : '--', sub: diag.gfci_ma !== null && diag.gfci_ma !== undefined ? `GFCI ${fmtInt(diag.gfci_ma)} mA` : 'Seguridad DC' }
+          ? { lbl: 'Aislamiento DC', val: diag.iso_kohm ? `${fmtInt(diag.iso_kohm)} kΩ` : '--', sub: diag.iso_kohm >= 500 ? 'Sin humedad · Bien' : 'Bajo (<500 kΩ)' }
           : { lbl: 'Mes / Año Solis', val: diag.kwh_mes !== null && diag.kwh_mes !== undefined ? `${fmtNum(diag.kwh_mes, 1)} kWh` : '--', sub: diag.kwh_anio ? `Año: ${fmtNum(diag.kwh_anio / 1000, 2)} MWh` : 'Acumulado' },
-        { lbl: 'Odómetro Equipo', val: diag.kwh_total ? (diag.kwh_total >= 1000 ? `${fmtNum(diag.kwh_total / 1000, 2)} MWh` : `${fmtNum(diag.kwh_total, 1)} kWh`) : '--', sub: key === 'growatt' && diag.bus_v ? `Bus DC: ${fmtNum(diag.bus_v, 0)} V` : 'Total fábrica' },
+        { lbl: 'Odómetro Equipo', val: diag.kwh_total ? (diag.kwh_total >= 1000 ? `${fmtNum(diag.kwh_total / 1000, 2)} MWh` : `${fmtNum(diag.kwh_total, 1)} kWh`) : '--', sub: key === 'growatt' && diag.bus_v ? `Bus interno: ${fmtNum(diag.bus_v, 0)} V` : 'Total histórico' },
       ];
 
       bodyEl.innerHTML = metrics.map((m) => `
@@ -869,38 +927,15 @@
         } else if (rec.length > 0) {
           const last = rec[0];
           alarmEl.classList.remove('hidden');
-          alarmEl.innerHTML = `📋 <strong>Última alarma registrada:</strong> ${escapeHtml(last.msg)} (${escapeHtml(last.begin_local || '')})`;
+          alarmEl.innerHTML = `📋 <strong>Último aviso pasado:</strong> ${escapeHtml(last.msg)} (${escapeHtml(last.begin_local || '')})`;
         } else {
           alarmEl.classList.add('hidden');
         }
       }
     };
 
-    renderInvBox('growatt', health.growatt, 'health-g-model', 'health-g-badge', 'health-growatt-body', 'health-g-alarm');
-    renderInvBox('solis', health.solis, 'health-s-model', 'health-s-badge', 'health-solis-body', 'health-s-alarm');
-
-    const odo = health.odometro_total || {};
-    const odoEl = $('odometer-strip');
-    if (odoEl) {
-      odoEl.innerHTML = `
-        <div class="odometer-item">
-          <div class="odometer-lbl">Odómetro Total Planta</div>
-          <div class="odometer-val num">${fmtNum(odo.total_mwh || 0, 2)} MWh</div>
-        </div>
-        <div class="odometer-item">
-          <div class="odometer-lbl">Solis + Growatt</div>
-          <div class="odometer-val num">${fmtInt(odo.solis_kwh || 0)} + ${fmtInt(odo.growatt_kwh || 0)} kWh</div>
-        </div>
-        <div class="odometer-item">
-          <div class="odometer-lbl">Ahorro Acumulado de Vida</div>
-          <div class="odometer-val num" style="color:var(--emerald-deep)">${fmtMoney(odo.ahorro_vida_mxn || 0)}</div>
-        </div>
-        <div class="odometer-item">
-          <div class="odometer-lbl">CO₂ Evitado de Vida</div>
-          <div class="odometer-val num">${fmtNum(odo.co2_vida_ton || 0, 2)} ton</div>
-        </div>
-      `;
-    }
+    renderInvBox('growatt', g, 'health-g-model', 'health-g-badge', 'health-growatt-body', 'health-g-alarm');
+    renderInvBox('solis', s, 'health-s-model', 'health-s-badge', 'health-solis-body', 'health-s-alarm');
   }
 
   function renderPowerChart(series) {
@@ -1356,6 +1391,18 @@
       $('today-mode-5min').addEventListener('click', () => {
         state.todayCurveMode = '5min';
         if (state.dashboard) renderTodayPowerChart(state.dashboard);
+      });
+    }
+
+    // Collapsible technical health details toggle
+    if ($('btn-toggle-tech-health')) {
+      $('btn-toggle-tech-health').addEventListener('click', () => {
+        const panel = $('health-tech-details');
+        const btn = $('btn-toggle-tech-health');
+        if (!panel || !btn) return;
+        const isHidden = panel.classList.toggle('hidden');
+        btn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+        btn.textContent = isHidden ? 'Ver detalles técnicos ▾' : 'Ocultar detalles técnicos ▴';
       });
     }
 

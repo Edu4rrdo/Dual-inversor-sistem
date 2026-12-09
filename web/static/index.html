@@ -328,46 +328,51 @@
           <div id="forecast-7d-grid" class="forecast-grid"></div>
         </section>
 
-        <!-- Inverter Health, CFE Grid & Lifetime Odometer -->
+        <!-- Inverter Health, CFE Grid & Lifetime Odometer (Simplified + Collapsible Details) -->
         <section class="card" id="health-section">
           <div class="card-header">
             <div>
-              <div class="card-eyebrow">Telemetría eléctrica y diagnóstico</div>
-              <h2 class="card-title">Salud de Inversores, Red CFE y Odómetro Total</h2>
-              <p class="card-subtitle">Voltaje de red, strings DC, temperatura interna, aislamiento y producción acumulada de por vida.</p>
+              <div class="card-eyebrow">Estado general y ahorro acumulado</div>
+              <h2 class="card-title">Salud del Sistema y Ahorro Total</h2>
+              <p class="card-subtitle">Resumen rápido del funcionamiento de tus equipos y lo ahorrado desde que se instalaron.</p>
             </div>
-            <span id="grid-voltage-pill" class="badge-soft slate num">Red CFE: -- V</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span id="health-simple-pill" class="badge-soft emerald">✓ Operando bien</span>
+              <button id="btn-toggle-tech-health" class="btn btn-outline btn-sm" type="button" aria-expanded="false">Ver detalles técnicos ▾</button>
+            </div>
           </div>
 
           <div id="grid-voltage-warning" class="soiling-banner hidden"></div>
 
-          <div class="health-grid">
-            <div class="health-inv-card growatt">
-              <div class="health-inv-head">
-                <div>
-                  <div class="health-inv-title">🟠 Inversor Growatt</div>
-                  <div id="health-g-model" class="health-inv-model">Modelo --</div>
-                </div>
-                <span id="health-g-badge" class="badge-soft slate">--</span>
-              </div>
-              <div id="health-growatt-body" class="health-metrics"></div>
-              <div id="health-g-alarm" class="health-alarm-note hidden"></div>
-            </div>
+          <div id="health-simple-strip" class="odometer-strip"></div>
 
-            <div class="health-inv-card solis">
-              <div class="health-inv-head">
-                <div>
-                  <div class="health-inv-title">🔵 Inversor Solis</div>
-                  <div id="health-s-model" class="health-inv-model">Modelo --</div>
+          <div id="health-tech-details" class="health-tech-details hidden">
+            <div class="health-grid">
+              <div class="health-inv-card growatt">
+                <div class="health-inv-head">
+                  <div>
+                    <div class="health-inv-title">🟠 Inversor Growatt</div>
+                    <div id="health-g-model" class="health-inv-model">Modelo --</div>
+                  </div>
+                  <span id="health-g-badge" class="badge-soft slate">--</span>
                 </div>
-                <span id="health-s-badge" class="badge-soft slate">--</span>
+                <div id="health-growatt-body" class="health-metrics"></div>
+                <div id="health-g-alarm" class="health-alarm-note hidden"></div>
               </div>
-              <div id="health-solis-body" class="health-metrics"></div>
-              <div id="health-s-alarm" class="health-alarm-note hidden"></div>
+
+              <div class="health-inv-card solis">
+                <div class="health-inv-head">
+                  <div>
+                    <div class="health-inv-title">🔵 Inversor Solis</div>
+                    <div id="health-s-model" class="health-inv-model">Modelo --</div>
+                  </div>
+                  <span id="health-s-badge" class="badge-soft slate">--</span>
+                </div>
+                <div id="health-solis-body" class="health-metrics"></div>
+                <div id="health-s-alarm" class="health-alarm-note hidden"></div>
+              </div>
             </div>
           </div>
-
-          <div id="odometer-strip" class="odometer-strip"></div>
         </section>
 
         <hr class="section-divider" />
