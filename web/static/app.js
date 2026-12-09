@@ -530,7 +530,9 @@
     $('sum-avg-w').textContent = `Prom. en sol: ${fmtInt(sum.avg_solar_w)} W (G: ${fmtInt(sum.avg_growatt_w)} / S: ${fmtInt(sum.avg_solis_w)})`;
 
     $('sum-ahorro-mxn').textContent = fmtMoney(sum.ahorro_mxn);
-    $('sum-tarifa-note').textContent = `Tarifa $${fmtNum(cfg.tarifa_mxn_kwh, 2)}/kWh · Hist: ${fmtMoney(sum.all_time_ahorro_mxn)}`;
+    const tempLabel = sum.cfe_temporada_label || (sum.cfe_temporada === 'VERANO' ? 'Verano' : 'Fuera Verano');
+    const effRate = Number(sum.tarifa_efectiva_kwh ?? cfg.tarifa_mxn_kwh ?? 0);
+    $('sum-tarifa-note').textContent = `Tarifa 1CNO (${tempLabel}) · Prom. $${fmtNum(effRate, 2)}/kWh`;
 
     $('sum-co2-kg').textContent = `${fmtNum(sum.co2_evitado_kg, 1)} kg`;
     $('sum-solar-hours').textContent = `${fmtNum(sum.horas_sol_rango || 0, 1)} h solares · ${fmtInt(sum.lecturas_rango || 0)} lecturas`;

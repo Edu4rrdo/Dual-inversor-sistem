@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -19,6 +20,14 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, s
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from cfe_tarifa import (
+    DEFAULT_CONSUMO_RED_DIARIO_KWH,
+    calcular_ahorro_solar_lapso,
+    ensure_tarifas_table,
+    es_temporada_verano,
+    obtener_tarifa_vigente,
+)
 
 # ==========================================
 # CONFIGURACIÓN DESDE VARIABLES DE ENTORNO
@@ -264,8 +273,8 @@ def calcular_meta_diaria(
     auto_clima: bool,
     clima: Optional[dict],
 ) -> dict:
-    # Verano CFE Tarifa 1C en Veracruz: mayo (5) a octubre (10)
-    es_verano = hoy_local.month in (5, 6, 7, 8, 9, 10)
+    # Verano CFE Tarifa 1CNO en Veracruz: abril (4) a septiembre (9)
+    es_verano = es_temporada_verano(hoy_local.month)
     temporada = "verano" if es_verano else "invierno"
 
     if not auto_clima or clima is None:
@@ -729,6 +738,7 @@ def init_db():
                             """,
                             (WEB_ADMIN_USER, hash_password(WEB_ADMIN_PASS)),
                         )
+                ensure_tarifas_table(conn)
                 conn.commit()
             print("-> [Web] Base de datos inicializada correctamente.")
             return
@@ -738,9 +748,40 @@ def init_db():
     raise RuntimeError("No se pudo conectar a PostgreSQL al iniciar solar_web.")
 
 
+def _startup_sync_cfe_if_missing() -> None:
+    """Sincroniza Tarifa 1CNO del mes en curso si aún no viene del scraper oficial."""
+    try:
+        hoy_local = (datetime.utcnow() - timedelta(hours=6)).date()
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT fuente FROM tarifas_cfe_1c
+                    WHERE anio = %s AND mes = %s AND fuente = 'CFE_SCRAPER'
+                    LIMIT 1;
+                    """,
+                    (hoy_local.year, hoy_local.month),
+                )
+                existe = cur.fetchone() is not None
+        if not existe:
+            from scripts.sync_tarifa_cfe import sync_mes_actual
+            with get_db() as conn:
+                sync_mes_actual(conn=conn)
+    except Exception as exc:
+        print(f"[Web Startup CFE Sync] Aviso no bloqueante: {exc}")
+
+
 @app.on_event("startup")
 def on_startup():
     init_db()
+    threading.Thread(target=_startup_sync_cfe_if_missing, daemon=True).start()
+
+
+def _get_tarifa_cached(conn, cache: Dict[tuple, dict], anio: int, mes: int) -> dict:
+    key = (int(anio), int(mes))
+    if key not in cache:
+        cache[key] = obtener_tarifa_vigente(conn, key[0], key[1])
+    return cache[key]
 
 
 def get_config_map(cur) -> Dict[str, str]:
@@ -1209,17 +1250,6 @@ def api_solar_dashboard(
                 """
             )
             monthly_db_rows = list(reversed(cur.fetchall()))
-            monthly_list = [
-                {
-                    "mes": m["mes"],
-                    "total_kwh": round(float(m["total_kwh"]), 2),
-                    "growatt_kwh": round(float(m["growatt_kwh"]), 2),
-                    "solis_kwh": round(float(m["solis_kwh"]), 2),
-                    "dias": int(m["dias"]),
-                    "ahorro_mxn": round(float(m["total_kwh"]) * tarifa, 2),
-                }
-                for m in monthly_db_rows
-            ]
 
             chart_daily_rows = daily_rows
             if dias_rango == 1:
@@ -1360,6 +1390,32 @@ def api_solar_dashboard(
             )
             today_hourly_map = {int(r["hora"]): int(r["actual_w"] or 0) for r in cur.fetchall()}
 
+            t_cache: Dict[tuple, dict] = {}
+            tarifa_hoy = _get_tarifa_cached(conn, t_cache, hoy_local.year, hoy_local.month)
+            tarifa_rango = _get_tarifa_cached(conn, t_cache, end_d.year, end_d.month)
+            for r in daily_rows:
+                _get_tarifa_cached(conn, t_cache, r["dia"].year, r["dia"].month)
+            for r in chart_daily_rows:
+                _get_tarifa_cached(conn, t_cache, r["dia"].year, r["dia"].month)
+            for m in monthly_db_rows:
+                yr_s, mo_s = str(m["mes"]).split("-", 1)
+                _get_tarifa_cached(conn, t_cache, int(yr_s), int(mo_s))
+            for d in (clima or {}).get("daily_7d") or []:
+                yr_s, mo_s = str(d["fecha"])[:7].split("-", 1)
+                _get_tarifa_cached(conn, t_cache, int(yr_s), int(mo_s))
+
+    hoy_kwh_val = float(hoy_stats["total_kwh"] or 0.0)
+    ahorro_hoy_res = calcular_ahorro_solar_lapso(
+        hoy_kwh_val, DEFAULT_CONSUMO_RED_DIARIO_KWH, 1, tarifa_hoy
+    )
+    dias_efectivos = dias_con_datos if dias_con_datos > 0 else dias_rango
+    ahorro_rango_res = calcular_ahorro_solar_lapso(
+        rango_total_kwh,
+        DEFAULT_CONSUMO_RED_DIARIO_KWH * max(dias_efectivos, 1),
+        max(dias_efectivos, 1),
+        tarifa_rango,
+    )
+
     live_data = None
     if latest:
         seg_atras = int(latest["segundos_atras"] or 0)
@@ -1387,9 +1443,31 @@ def api_solar_dashboard(
             "hoy_inicio_sol": hoy_stats["inicio_sol"],
             "hoy_fin_sol": hoy_stats["fin_sol"],
             "hoy_muestras": int(hoy_stats["muestras"]),
-            "hoy_ahorro_mxn": round(float(hoy_stats["total_kwh"]) * tarifa, 2),
+            "hoy_ahorro_mxn": ahorro_hoy_res["ahorro_mxn"],
             "ayer_total_kwh": round(ayer_kwh, 2),
         }
+
+    monthly_list = []
+    for m in monthly_db_rows:
+        yr_s, mo_s = str(m["mes"]).split("-", 1)
+        m_tar = t_cache[(int(yr_s), int(mo_s))]
+        m_kwh = round(float(m["total_kwh"]), 2)
+        m_dias = max(1, int(m["dias"]))
+        m_ahorro = calcular_ahorro_solar_lapso(
+            m_kwh, DEFAULT_CONSUMO_RED_DIARIO_KWH * m_dias, m_dias, m_tar
+        )
+        monthly_list.append(
+            {
+                "mes": m["mes"],
+                "total_kwh": m_kwh,
+                "growatt_kwh": round(float(m["growatt_kwh"]), 2),
+                "solis_kwh": round(float(m["solis_kwh"]), 2),
+                "dias": int(m["dias"]),
+                "ahorro_mxn": m_ahorro["ahorro_mxn"],
+            }
+        )
+
+    all_time_ahorro_mxn = round(sum(float(m["ahorro_mxn"]) for m in monthly_list), 2)
 
     daily_list = [
         {
@@ -1403,7 +1481,12 @@ def api_solar_dashboard(
             "inicio_sol": r["inicio_sol"] or "—",
             "fin_sol": r["fin_sol"] or "—",
             "muestras": int(r["muestras"]),
-            "ahorro_mxn": round(float(r["total_kwh"]) * tarifa, 2),
+            "ahorro_mxn": calcular_ahorro_solar_lapso(
+                float(r["total_kwh"]),
+                DEFAULT_CONSUMO_RED_DIARIO_KWH,
+                1,
+                t_cache[(r["dia"].year, r["dia"].month)],
+            )["ahorro_mxn"],
         }
         for r in daily_rows
     ]
@@ -1414,6 +1497,12 @@ def api_solar_dashboard(
             "total_kwh": round(float(r["total_kwh"]), 2),
             "growatt_kwh": round(float(r["growatt_kwh"]), 2),
             "solis_kwh": round(float(r["solis_kwh"]), 2),
+            "ahorro_mxn": calcular_ahorro_solar_lapso(
+                float(r["total_kwh"]),
+                DEFAULT_CONSUMO_RED_DIARIO_KWH,
+                1,
+                t_cache[(r["dia"].year, r["dia"].month)],
+            )["ahorro_mxn"],
         }
         for r in chart_daily_rows
     ]
@@ -1497,10 +1586,14 @@ def api_solar_dashboard(
         "mensaje": soiling_msg,
     }
 
-    daily_7d_out = [
-        {**d, "ahorro_est_mxn": round(float(d["estimated_kwh"]) * tarifa, 2)}
-        for d in ((clima or {}).get("daily_7d") or [])
-    ]
+    daily_7d_out = []
+    for d in ((clima or {}).get("daily_7d") or []):
+        yr_s, mo_s = str(d["fecha"])[:7].split("-", 1)
+        d_tar = t_cache[(int(yr_s), int(mo_s))]
+        d_ahorro = calcular_ahorro_solar_lapso(
+            float(d["estimated_kwh"]), DEFAULT_CONSUMO_RED_DIARIO_KWH, 1, d_tar
+        )
+        daily_7d_out.append({**d, "ahorro_est_mxn": d_ahorro["ahorro_mxn"]})
 
     hourly_comparison = []
     for pt in ((clima or {}).get("hourly_today") or []):
@@ -1555,6 +1648,11 @@ def api_solar_dashboard(
     odo_g = round(float(g_d["kwh_total"]), 1) if g_d and g_d.get("kwh_total") is not None else 0.0
     odo_s = round(float(s_d["kwh_total"]), 1) if s_d and s_d.get("kwh_total") is not None else 0.0
     odo_total = round(odo_g + odo_s, 1)
+    tarifa_odo = (
+        round(all_time_ahorro_mxn / all_time_kwh, 4)
+        if all_time_kwh > 0 and all_time_ahorro_mxn > 0
+        else float(ahorro_rango_res["precio_excedente_con_iva"])
+    )
 
     inverter_health = {
         "growatt": g_d,
@@ -1570,7 +1668,7 @@ def api_solar_dashboard(
             "solis_kwh": odo_s,
             "total_kwh": odo_total,
             "total_mwh": round(odo_total / 1000.0, 2),
-            "ahorro_vida_mxn": round(odo_total * tarifa, 2),
+            "ahorro_vida_mxn": round(odo_total * tarifa_odo, 2),
             "co2_vida_ton": round((odo_total * CO2_KG_PER_KWH) / 1000.0, 2),
         },
     }
@@ -1587,6 +1685,8 @@ def api_solar_dashboard(
         },
         "config": {
             "tarifa_mxn_kwh": tarifa,
+            "tarifa_efectiva_kwh": ahorro_rango_res["tarifa_efectiva_kwh"],
+            "cfe_tarifa_actual": ahorro_hoy_res,
             "meta_diaria_kwh": meta_diaria_unified,
             "meta_climas_kwh": meta_calc["meta_kwh"],
             "meta_verano_kwh": meta_verano,
@@ -1615,10 +1715,14 @@ def api_solar_dashboard(
             "horas_sol_rango": horas_sol_rango,
             "lecturas_rango": lecturas_rango,
             "dias_con_datos": dias_con_datos,
-            "ahorro_mxn": round(rango_total_kwh * tarifa, 2),
+            "ahorro_mxn": ahorro_rango_res["ahorro_mxn"],
+            "tarifa_efectiva_kwh": ahorro_rango_res["tarifa_efectiva_kwh"],
+            "cfe_temporada": ahorro_rango_res["temporada"],
+            "cfe_temporada_label": ahorro_rango_res["temporada_label"],
+            "cfe_tarifa": ahorro_rango_res,
             "co2_evitado_kg": round(rango_total_kwh * CO2_KG_PER_KWH, 1),
             "all_time_kwh": all_time_kwh,
-            "all_time_ahorro_mxn": round(all_time_kwh * tarifa, 2),
+            "all_time_ahorro_mxn": all_time_ahorro_mxn,
             "mejor_dia": mejor_dia,
             "peor_dia": peor_dia,
             "pico_rango": {
@@ -1687,18 +1791,24 @@ def api_export_csv(
                     """,
                     (utc_start, utc_end),
                 )
+                t_cache_exp: Dict[tuple, dict] = {}
                 for r in cur.fetchall():
                     tk = float(r["total_kwh"])
+                    d_obj = r["dia"]
+                    t_dia = _get_tarifa_cached(conn, t_cache_exp, d_obj.year, d_obj.month)
+                    ahorro_dia = calcular_ahorro_solar_lapso(
+                        tk, DEFAULT_CONSUMO_RED_DIARIO_KWH, 1, t_dia
+                    )["ahorro_mxn"]
                     writer.writerow(
                         [
-                            r["dia"].isoformat(),
+                            d_obj.isoformat(),
                             f"{tk:.2f}",
                             f"{float(r['growatt_kwh']):.2f}",
                             f"{float(r['solis_kwh']):.2f}",
                             f"{float(r['pico_w']):.1f}",
                             r["inicio_sol"] or "",
                             r["fin_sol"] or "",
-                            f"{tk * tarifa:.2f}",
+                            f"{ahorro_dia:.2f}",
                             r["muestras"],
                         ]
                     )
@@ -1746,6 +1856,21 @@ def api_export_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@app.post("/api/cfe/sync")
+def api_sync_tarifa_cfe(_: dict = Depends(require_admin)):
+    from scripts.sync_tarifa_cfe import sync_mes_actual
+
+    hoy_local = (datetime.utcnow() - timedelta(hours=6)).date()
+    with get_db() as conn:
+        synced = sync_mes_actual(conn=conn)
+        tarifa_actual = obtener_tarifa_vigente(conn, hoy_local.year, hoy_local.month)
+    return {
+        "ok": synced is not None,
+        "fallback_used": synced is None,
+        "tarifa": tarifa_actual,
+    }
 
 
 # ==========================================

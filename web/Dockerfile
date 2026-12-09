@@ -8,7 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py cfe_tarifa.py ./
+COPY scripts ./scripts
 COPY static ./static
 
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
