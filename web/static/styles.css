@@ -1229,6 +1229,123 @@ select.input:focus {
   border-radius: 999px;
 }
 
+/* ==================== INVERTER HEALTH & ODOMETER ==================== */
+#health-section {
+  margin-top: 22px;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.health-inv-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+}
+
+.health-inv-card.growatt {
+  border-top: 3px solid var(--amber);
+}
+
+.health-inv-card.solis {
+  border-top: 3px solid var(--sky);
+}
+
+.health-inv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.health-inv-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.health-inv-model {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.health-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.health-metric {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.health-m-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.health-m-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+.health-m-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.health-alarm-note {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.odometer-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--bg-soft);
+}
+
+.odometer-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
+.odometer-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.odometer-val {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text);
+  margin-top: 2px;
+}
+
 /* ==================== KPI STRIP ==================== */
 .kpi-strip {
   display: grid;
@@ -1657,7 +1774,8 @@ table.data-table {
 
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1120px) {
-  .kpi-strip-4 {
+  .kpi-strip-4,
+  .odometer-strip {
     grid-template-columns: repeat(2, 1fr);
   }
 
@@ -1669,6 +1787,7 @@ table.data-table {
 @media (max-width: 980px) {
   .hero-grid,
   .ac-grid,
+  .health-grid,
   .bottom-grid,
   .settings-grid {
     grid-template-columns: 1fr;
@@ -1685,10 +1804,12 @@ table.data-table {
 
 @media (max-width: 720px) {
   .ac-selector-grid,
-  .kpi-strip-4 {
+  .kpi-strip-4,
+  .odometer-strip {
     grid-template-columns: 1fr;
   }
 
+  .health-metrics,
   .forecast-grid {
     grid-template-columns: repeat(2, 1fr);
   }

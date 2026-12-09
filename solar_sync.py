@@ -64,6 +64,8 @@ ultimo_kwh_solis = 0.0
 growatt_offline_prev = False
 solis_offline_prev = False
 ultimo_backfill_ts = 0.0
+ultimo_alarm_solis_ts = 0.0
+cache_alarmas_solis = []
 
 # Contadores de rachas consecutivas para detección inteligente de anomalías
 rachas = {
@@ -73,6 +75,12 @@ rachas = {
     "offline_solis_dia": 0,
     "asimetria": 0,
     "cero_mediodia": 0,
+    "sobrevoltaje_cfe": 0,
+    "temp_growatt": 0,
+    "temp_solis": 0,
+    "iso_growatt": 0,
+    "alarma_growatt": 0,
+    "alarma_solis": 0,
 }
 
 class TimeoutAlarma(Exception):
@@ -370,7 +378,10 @@ def verificar_y_enviar_reporte_diario(ahora_local, hoy_local, total_w_actual, ha
 # ==========================================
 # MONITOR DE SALUD Y ANOMALÍAS ("ALGO RARO")
 # ==========================================
-def evaluar_salud_y_alertas(ahora_local, g_pac, g_today, g_offline, s_pac, s_today, s_offline, db_ok, total_kwh):
+def evaluar_salud_y_alertas(
+    ahora_local, g_pac, g_today, g_offline, s_pac, s_today, s_offline,
+    db_ok, total_kwh, g_diag=None, s_diag=None
+):
     hora_dec = ahora_local.hour + (ahora_local.minute / 60.0)
     en_horario_solar = (8.5 <= hora_dec <= 17.0)
     en_mediodia = (11.0 <= hora_dec <= 15.0)
@@ -491,6 +502,99 @@ def evaluar_salud_y_alertas(ahora_local, g_pac, g_today, g_offline, s_pac, s_tod
         rachas["cero_mediodia"] = 0
         resolver_alerta_discord("cero_mediodia", "Generación Solar Detectada Hoy", f"El sistema ya registra `{total_kwh:.2f} kWh` acumulados hoy.")
 
+    # Voltaje de red CFE (>= 260 V riesgo de desconexión)
+    vac_vals = [v for v in (
+        g_diag.get("vac") if g_diag else None,
+        s_diag.get("vac") if s_diag else None,
+    ) if v is not None and v > 0]
+    if vac_vals:
+        vac_max = max(vac_vals)
+        if vac_max >= 260.0:
+            rachas["sobrevoltaje_cfe"] += 1
+            if rachas["sobrevoltaje_cfe"] >= 2:
+                disparar_alerta_discord(
+                    "sobrevoltaje_cfe",
+                    "Voltaje Alto en Red CFE (Riesgo de Desconexión)",
+                    f"La red eléctrica CFE alcanzó **{vac_max:.1f} V** (cerca del límite de disparo de inversores ~264 V).",
+                    [
+                        {"name": "Growatt VAC", "value": f"`{g_diag['vac']:.1f} V`" if g_diag and g_diag.get("vac") else "N/D", "inline": True},
+                        {"name": "Solis VAC", "value": f"`{s_diag['vac']:.1f} V`" if s_diag and s_diag.get("vac") else "N/D", "inline": True},
+                    ],
+                    cooldown=14400
+                )
+        elif vac_max < 256.0:
+            rachas["sobrevoltaje_cfe"] = 0
+            resolver_alerta_discord(
+                "sobrevoltaje_cfe",
+                "Voltaje de Red CFE Normalizado",
+                f"El voltaje de la red CFE regresó a rango seguro (`{vac_max:.1f} V`)."
+            )
+
+    # Temperatura interna inversores (>= 68 C)
+    for inv_key, inv_name, diag in (("temp_growatt", "Growatt", g_diag), ("temp_solis", "Solis", s_diag)):
+        t_val = diag.get("temp_c") if diag else None
+        if t_val is not None:
+            if t_val >= 68.0:
+                rachas[inv_key] += 1
+                if rachas[inv_key] >= 2:
+                    disparar_alerta_discord(
+                        inv_key,
+                        f"Temperatura Alta en Inversor {inv_name}",
+                        f"El inversor **{inv_name}** alcanzó **{t_val:.1f} °C** internos. Verifica ventilación en el sitio.",
+                        [{"name": "Temperatura", "value": f"`{t_val:.1f} °C`", "inline": True}],
+                        cooldown=10800
+                    )
+            elif t_val < 62.0:
+                rachas[inv_key] = 0
+                resolver_alerta_discord(
+                    inv_key,
+                    f"Temperatura Normalizada en {inv_name}",
+                    f"La temperatura interna de {inv_name} bajó a `{t_val:.1f} °C`."
+                )
+
+    # Resistencia de aislamiento Growatt (< 500 kOhm)
+    iso_val = g_diag.get("iso_kohm") if g_diag else None
+    if iso_val is not None and iso_val > 0:
+        if iso_val < 500.0:
+            rachas["iso_growatt"] += 1
+            if rachas["iso_growatt"] >= 2:
+                disparar_alerta_discord(
+                    "iso_growatt",
+                    "Aislamiento DC Bajo en Growatt",
+                    f"Resistencia de aislamiento en **{iso_val:.0f} kΩ** (< 500 kΩ). Posible humedad/salitre en cableado o conectores MC4.",
+                    [{"name": "Aislamiento (ISO)", "value": f"`{iso_val:.0f} kΩ`", "inline": True}],
+                    cooldown=14400
+                )
+        elif iso_val >= 700.0:
+            rachas["iso_growatt"] = 0
+            resolver_alerta_discord(
+                "iso_growatt",
+                "Aislamiento DC de Growatt Normalizado",
+                f"La resistencia de aislamiento subió a `{iso_val:.0f} kΩ`."
+            )
+
+    # Alarmas reportadas por los inversores
+    for a_key, inv_name, diag in (("alarma_growatt", "Growatt", g_diag), ("alarma_solis", "Solis", s_diag)):
+        al_txt = diag.get("alarma_texto") if diag else None
+        if diag is not None:
+            if al_txt:
+                rachas[a_key] += 1
+                if rachas[a_key] >= 2:
+                    disparar_alerta_discord(
+                        a_key,
+                        f"Alarma Reportada en {inv_name}",
+                        f"El inversor **{inv_name}** reporta: `{al_txt}`.",
+                        [{"name": "Estado", "value": diag.get("estado_texto") or "N/D", "inline": True}],
+                        cooldown=10800
+                    )
+            else:
+                rachas[a_key] = 0
+                resolver_alerta_discord(
+                    a_key,
+                    f"Alarma Despejada en {inv_name}",
+                    f"El inversor {inv_name} dejó de reportar avisos o fallas activas."
+                )
+
 # ==========================================
 # BASE DE DATOS Y LECTURA DE INVERSORES
 # ==========================================
@@ -524,20 +628,143 @@ def conectar_bd():
         options="-c statement_timeout=15000"
     )
 
-def guardar_en_bd(datos):
+def _safe_float(val, default=None):
+    try:
+        if val in (None, "", "null"):
+            return default
+        return float(val)
+    except Exception:
+        return default
+
+
+def asegurar_esquema_diagnostico():
+    conn = None
+    try:
+        conn = conectar_bd()
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS inversor_diagnostico (
+                inversor VARCHAR(16) PRIMARY KEY,
+                actualizado_en TIMESTAMP NOT NULL,
+                online BOOLEAN NOT NULL DEFAULT TRUE,
+                estado_texto VARCHAR(64),
+                modelo VARCHAR(64),
+                firmware VARCHAR(64),
+                vac DOUBLE PRECISION,
+                iac DOUBLE PRECISION,
+                fac DOUBLE PRECISION,
+                vpv DOUBLE PRECISION,
+                ipv DOUBLE PRECISION,
+                ppv_w DOUBLE PRECISION,
+                pac_w DOUBLE PRECISION,
+                eficiencia_pct DOUBLE PRECISION,
+                temp_c DOUBLE PRECISION,
+                carga_pct DOUBLE PRECISION,
+                pf DOUBLE PRECISION,
+                bus_v DOUBLE PRECISION,
+                iso_kohm DOUBLE PRECISION,
+                gfci_ma DOUBLE PRECISION,
+                dci_ma DOUBLE PRECISION,
+                kwh_mes DOUBLE PRECISION,
+                kwh_anio DOUBLE PRECISION,
+                kwh_total DOUBLE PRECISION,
+                alarma_texto TEXT,
+                alarmas_json TEXT
+            );
+        """)
+        for col in ("g_vac", "s_vac", "g_temp_c", "s_temp_c", "g_vpv", "s_vpv"):
+            cur.execute(f"ALTER TABLE mediciones ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION;")
+        conn.commit()
+        cur.close()
+        print("[PostgreSQL] Esquema de diagnostico verificado.", flush=True)
+    except Exception as e:
+        print(f"[PostgreSQL Esquema Aviso] {type(e).__name__}: {e}", flush=True)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def guardar_en_bd(datos, g_diag=None, s_diag=None):
     for intento in range(1, 4):
         conn = None
         try:
             conn = conectar_bd()
             cur = conn.cursor()
             query = """
-                INSERT INTO mediciones (timestamp, growatt_w, growatt_kwh, solis_w, solis_kwh, total_w, total_kwh_hoy)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO mediciones (
+                    timestamp, growatt_w, growatt_kwh, solis_w, solis_kwh, total_w, total_kwh_hoy,
+                    g_vac, s_vac, g_temp_c, s_temp_c, g_vpv, s_vpv
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """
             cur.execute(query, (
                 datos['timestamp'], datos['growatt_w'], datos['growatt_kwh'],
-                datos['solis_w'], datos['solis_kwh'], datos['total_w'], datos['total_kwh_hoy']
+                datos['solis_w'], datos['solis_kwh'], datos['total_w'], datos['total_kwh_hoy'],
+                g_diag.get('vac') if g_diag else None,
+                s_diag.get('vac') if s_diag else None,
+                g_diag.get('temp_c') if g_diag else None,
+                s_diag.get('temp_c') if s_diag else None,
+                g_diag.get('vpv') if g_diag else None,
+                s_diag.get('vpv') if s_diag else None,
             ))
+
+            upsert_diag = """
+                INSERT INTO inversor_diagnostico (
+                    inversor, actualizado_en, online, estado_texto, modelo, firmware,
+                    vac, iac, fac, vpv, ipv, ppv_w, pac_w, eficiencia_pct,
+                    temp_c, carga_pct, pf, bus_v, iso_kohm, gfci_ma, dci_ma,
+                    kwh_mes, kwh_anio, kwh_total, alarma_texto, alarmas_json
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (inversor) DO UPDATE SET
+                    actualizado_en = EXCLUDED.actualizado_en,
+                    online = EXCLUDED.online,
+                    estado_texto = COALESCE(EXCLUDED.estado_texto, inversor_diagnostico.estado_texto),
+                    modelo = COALESCE(EXCLUDED.modelo, inversor_diagnostico.modelo),
+                    firmware = COALESCE(EXCLUDED.firmware, inversor_diagnostico.firmware),
+                    vac = COALESCE(EXCLUDED.vac, inversor_diagnostico.vac),
+                    iac = COALESCE(EXCLUDED.iac, inversor_diagnostico.iac),
+                    fac = COALESCE(EXCLUDED.fac, inversor_diagnostico.fac),
+                    vpv = COALESCE(EXCLUDED.vpv, inversor_diagnostico.vpv),
+                    ipv = COALESCE(EXCLUDED.ipv, inversor_diagnostico.ipv),
+                    ppv_w = COALESCE(EXCLUDED.ppv_w, inversor_diagnostico.ppv_w),
+                    pac_w = EXCLUDED.pac_w,
+                    eficiencia_pct = EXCLUDED.eficiencia_pct,
+                    temp_c = COALESCE(EXCLUDED.temp_c, inversor_diagnostico.temp_c),
+                    carga_pct = EXCLUDED.carga_pct,
+                    pf = COALESCE(EXCLUDED.pf, inversor_diagnostico.pf),
+                    bus_v = COALESCE(EXCLUDED.bus_v, inversor_diagnostico.bus_v),
+                    iso_kohm = COALESCE(EXCLUDED.iso_kohm, inversor_diagnostico.iso_kohm),
+                    gfci_ma = COALESCE(EXCLUDED.gfci_ma, inversor_diagnostico.gfci_ma),
+                    dci_ma = COALESCE(EXCLUDED.dci_ma, inversor_diagnostico.dci_ma),
+                    kwh_mes = COALESCE(EXCLUDED.kwh_mes, inversor_diagnostico.kwh_mes),
+                    kwh_anio = COALESCE(EXCLUDED.kwh_anio, inversor_diagnostico.kwh_anio),
+                    kwh_total = GREATEST(COALESCE(EXCLUDED.kwh_total, 0), COALESCE(inversor_diagnostico.kwh_total, 0)),
+                    alarma_texto = EXCLUDED.alarma_texto,
+                    alarmas_json = COALESCE(EXCLUDED.alarmas_json, inversor_diagnostico.alarmas_json);
+            """
+            for inv_nombre, d_obj in (('growatt', g_diag), ('solis', s_diag)):
+                if not d_obj:
+                    continue
+                cur.execute(upsert_diag, (
+                    inv_nombre, datos['timestamp'], bool(d_obj.get('online', True)),
+                    d_obj.get('estado_texto'), d_obj.get('modelo'), d_obj.get('firmware'),
+                    d_obj.get('vac'), d_obj.get('iac'), d_obj.get('fac'),
+                    d_obj.get('vpv'), d_obj.get('ipv'), d_obj.get('ppv_w'),
+                    d_obj.get('pac_w'), d_obj.get('eficiencia_pct'),
+                    d_obj.get('temp_c'), d_obj.get('carga_pct'), d_obj.get('pf'),
+                    d_obj.get('bus_v'), d_obj.get('iso_kohm'), d_obj.get('gfci_ma'), d_obj.get('dci_ma'),
+                    d_obj.get('kwh_mes'), d_obj.get('kwh_anio'), d_obj.get('kwh_total'),
+                    d_obj.get('alarma_texto'), d_obj.get('alarmas_json'),
+                ))
+
             conn.commit()
             cur.close()
             print("-> Datos guardados en PostgreSQL exitosamente.", flush=True)
@@ -570,13 +797,13 @@ def _intento_leer_growatt():
         
         if not login_response or 'user' not in login_response:
             print("[Growatt] Error de autenticacion.", flush=True)
-            return None, None, True
+            return None, None, True, None
             
         user_id = login_response['user']['id']
         plant_list = api.plant_list(user_id)
         
         if not plant_list or not plant_list.get('data'):
-            return None, None, True
+            return None, None, True, None
             
         plant_id = plant_list['data'][0]['plantId']
         
@@ -587,17 +814,93 @@ def _intento_leer_growatt():
             inversores = dispositivos
             
         if not inversores or len(inversores) == 0:
-            return None, None, True
+            return None, None, True, None
             
         inv = inversores[0]
         is_lost = bool(inv.get('lost', False)) or str(inv.get('deviceStatus', '')) == '-1'
         pac = float(inv.get('power', 0.0))
         e_today = float(inv.get('eToday', 0.0))
+        e_total_dev = _safe_float(inv.get('energy'))
+
+        diag = {
+            "online": not is_lost,
+            "estado_texto": "Offline" if is_lost else ("Generando" if pac > 0 else "En espera"),
+            "modelo": str(inv.get('deviceType') or 'TLX').upper(),
+            "firmware": None,
+            "vac": None,
+            "iac": None,
+            "fac": None,
+            "vpv": None,
+            "ipv": None,
+            "ppv_w": None,
+            "pac_w": round(pac, 1),
+            "eficiencia_pct": None,
+            "temp_c": None,
+            "carga_pct": None,
+            "pf": None,
+            "bus_v": None,
+            "iso_kohm": None,
+            "gfci_ma": None,
+            "dci_ma": None,
+            "kwh_mes": None,
+            "kwh_anio": None,
+            "kwh_total": round(e_total_dev, 2) if e_total_dev is not None else None,
+            "alarma_texto": None,
+            "alarmas_json": None,
+        }
+
+        try:
+            det = api.tlx_detail(GROWATT_SN)
+            inner = det.get('data') if isinstance(det, dict) and isinstance(det.get('data'), dict) else det
+            if isinstance(inner, dict):
+                ppv = _safe_float(inner.get('ppv'))
+                pac_d = _safe_float(inner.get('pac'), pac)
+                vac = _safe_float(inner.get('vac1'))
+                iac = _safe_float(inner.get('iac1'))
+                fac = _safe_float(inner.get('fac'))
+                vpv = _safe_float(inner.get('vpv1'))
+                ipv = _safe_float(inner.get('ipv1'))
+                temp_c = _safe_float(inner.get('temp1'))
+                carga = _safe_float(inner.get('realOPPercent'))
+                pf = _safe_float(inner.get('pf'))
+                bus_v = _safe_float(inner.get('pBusVoltage'))
+                iso = _safe_float(inner.get('iso'))
+                gfci = _safe_float(inner.get('gfci'))
+                dci = _safe_float(inner.get('dciR'))
+                eac_total = _safe_float(inner.get('eacTotal'), e_total_dev)
+                status_txt = str(inner.get('statusText') or '').strip()
+                err_txt = str(inner.get('errorText') or '').strip()
+                warn_txt = str(inner.get('warnText') or '').strip()
+
+                eff = round((pac_d / ppv) * 100.0, 1) if (ppv and ppv > 50.0 and pac_d is not None and pac_d >= 0) else None
+                alarm_parts = [x for x in (err_txt, warn_txt) if x and x.lower() not in ('unknown', 'none', 'no error', 'normal')]
+
+                diag.update({
+                    "estado_texto": status_txt or diag["estado_texto"],
+                    "vac": round(vac, 1) if vac and vac > 0 else None,
+                    "iac": round(iac, 2) if iac is not None else None,
+                    "fac": round(fac, 2) if fac and fac > 0 else None,
+                    "vpv": round(vpv, 1) if vpv and vpv > 0 else None,
+                    "ipv": round(ipv, 2) if ipv is not None else None,
+                    "ppv_w": round(ppv, 1) if ppv is not None else None,
+                    "eficiencia_pct": min(99.9, eff) if eff is not None else None,
+                    "temp_c": round(temp_c, 1) if temp_c and temp_c > 0 else None,
+                    "carga_pct": round(carga, 1) if carga is not None else None,
+                    "pf": round(pf, 2) if pf and pf >= 0 else None,
+                    "bus_v": round(bus_v, 1) if bus_v and bus_v > 0 else None,
+                    "iso_kohm": round(iso, 0) if iso and iso > 0 else None,
+                    "gfci_ma": round(gfci, 0) if gfci is not None else None,
+                    "dci_ma": round(dci, 1) if dci is not None else None,
+                    "kwh_total": round(eac_total, 2) if eac_total is not None else diag["kwh_total"],
+                    "alarma_texto": " · ".join(alarm_parts) if alarm_parts else None,
+                })
+        except Exception as e:
+            print(f"[Growatt tlx_detail aviso] {type(e).__name__}", flush=True)
 
         if is_lost:
             print(f"[ALERTA Growatt] Inversor/Datalogger OFFLINE en sitio (lost={inv.get('lost')}, status={inv.get('deviceStatus')}).", flush=True)
         
-        return pac, e_today, is_lost
+        return pac, e_today, is_lost, diag
     finally:
         try:
             api.session.close()
@@ -608,9 +911,9 @@ def leer_growatt():
     for intento in range(1, MAX_RETRIES + 1):
         signal.alarm(API_HARD_TIMEOUT)
         try:
-            pac, e_today, is_lost = _intento_leer_growatt()
+            pac, e_today, is_lost, diag = _intento_leer_growatt()
             if pac is not None:
-                return pac, e_today, is_lost
+                return pac, e_today, is_lost, diag
         except TimeoutAlarma:
             print(f"[Growatt] Timeout duro ({API_HARD_TIMEOUT}s) en intento {intento}/{MAX_RETRIES}.", flush=True)
         except Exception as e:
@@ -619,7 +922,7 @@ def leer_growatt():
             signal.alarm(0)
         if intento < MAX_RETRIES:
             time.sleep(5)
-    return None, None, True
+    return None, None, True, None
 
 def _firmar_headers_solis(body, endpoint):
     md5 = hashlib.md5(body.encode('utf-8')).digest()
@@ -634,6 +937,47 @@ def _firmar_headers_solis(body, endpoint):
         'Authorization': auth,
         'Content-Type': 'application/json'
     }
+
+def _fmt_epoch_ms_local(ms_val):
+    try:
+        if not ms_val:
+            return None
+        dt_utc = datetime.utcfromtimestamp(float(ms_val) / 1000.0)
+        return (dt_utc - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return None
+
+
+def _leer_alarmas_solis():
+    global ultimo_alarm_solis_ts, cache_alarmas_solis
+    ahora = time.time()
+    if cache_alarmas_solis and (ahora - ultimo_alarm_solis_ts) < 1800:
+        return cache_alarmas_solis
+    try:
+        endpoint = '/v1/api/alarmList'
+        url = 'https://www.soliscloud.com:13333' + endpoint
+        body = json.dumps({"pageNo": 1, "pageSize": 5, "sn": SOLIS_SN})
+        headers = _firmar_headers_solis(body, endpoint)
+        with requests.Session() as session:
+            res = session.post(url, headers=headers, data=body, timeout=HTTP_TIMEOUT)
+            res.raise_for_status()
+            records = res.json().get('data', {}).get('records', [])
+        limpias = []
+        for r in records[:5]:
+            limpias.append({
+                "code": str(r.get("alarmCode") or ""),
+                "msg": str(r.get("alarmMsg") or "Aviso"),
+                "advice": str(r.get("advice") or ""),
+                "state": str(r.get("state") or ""),
+                "begin_local": _fmt_epoch_ms_local(r.get("alarmBeginTime")),
+                "end_local": _fmt_epoch_ms_local(r.get("alarmEndTime")),
+            })
+        cache_alarmas_solis = limpias
+        ultimo_alarm_solis_ts = ahora
+    except Exception as e:
+        print(f"[Solis alarmList aviso] {type(e).__name__}", flush=True)
+    return cache_alarmas_solis
+
 
 def _intento_leer_solis():
     endpoint = '/v1/api/inverterDetail'
@@ -661,16 +1005,78 @@ def _intento_leer_solis():
     else:
         pac = pac_raw
 
-    e_today = float(data.get('eToday', 0.0)) 
-    return pac, e_today, is_offline
+    e_today = float(data.get('eToday', 0.0))
+
+    vac = _safe_float(data.get('uAc1'))
+    iac = _safe_float(data.get('iAc1'))
+    fac = _safe_float(data.get('fac'))
+    vpv = _safe_float(data.get('uPv1') or data.get('mpptUpv1'))
+    ipv = _safe_float(data.get('iPv1') or data.get('mpptIpv1'))
+    ppv = _safe_float(data.get('pow1') or data.get('mpptPow1'))
+    temp_c = _safe_float(data.get('inverterTemperature'))
+    pf = _safe_float(data.get('powerFactor'))
+
+    pct_raw = _safe_float(data.get('porwerPercent'))
+    if pct_raw is not None:
+        carga_pct = round(pct_raw * 100.0, 1) if pct_raw <= 1.5 else round(pct_raw, 1)
+    else:
+        carga_pct = None
+
+    kwh_mes = _safe_float(data.get('eMonth'))
+    if kwh_mes is not None and str(data.get('eMonthStr', '')).upper() == 'MWH':
+        kwh_mes *= 1000.0
+    kwh_anio = _safe_float(data.get('eYear'))
+    if kwh_anio is not None and str(data.get('eYearStr', '')).upper() == 'MWH':
+        kwh_anio *= 1000.0
+    kwh_total = _safe_float(data.get('allEnergyOriginal'))
+    if kwh_total is None:
+        etot = _safe_float(data.get('eTotal'))
+        if etot is not None:
+            kwh_total = etot * 1000.0 if str(data.get('eTotalStr', '')).upper() == 'MWH' else etot
+
+    eff = round((pac / ppv) * 100.0, 1) if (ppv and ppv > 50.0 and pac >= 0) else None
+    fault_desc = str(data.get('faultCodeDesc') or '').strip()
+    alarmas = _leer_alarmas_solis()
+    activas = [a['msg'] for a in alarmas if str(a.get('state')) in ('0', '1')]
+    if fault_desc and fault_desc.lower() not in ('generating', 'waiting', 'standby', 'normal', 'offline', 'offgrid', ''):
+        if fault_desc not in activas:
+            activas.insert(0, fault_desc)
+
+    diag = {
+        "online": not is_offline,
+        "estado_texto": fault_desc or ("Offline" if is_offline else "Normal"),
+        "modelo": str(data.get('machine') or 'Solis-mini-3600-4G'),
+        "firmware": str(data.get('version') or '') or None,
+        "vac": round(vac, 1) if vac and vac > 0 else None,
+        "iac": round(iac, 2) if iac is not None else None,
+        "fac": round(fac, 2) if fac and fac > 0 else None,
+        "vpv": round(vpv, 1) if vpv and vpv > 0 else None,
+        "ipv": round(ipv, 2) if ipv is not None else None,
+        "ppv_w": round(ppv, 1) if ppv is not None else None,
+        "pac_w": round(pac, 1),
+        "eficiencia_pct": min(99.9, eff) if eff is not None else None,
+        "temp_c": round(temp_c, 1) if temp_c and temp_c > 0 else None,
+        "carga_pct": carga_pct,
+        "pf": round(pf, 2) if pf is not None else None,
+        "bus_v": None,
+        "iso_kohm": None,
+        "gfci_ma": None,
+        "dci_ma": None,
+        "kwh_mes": round(kwh_mes, 2) if kwh_mes is not None else None,
+        "kwh_anio": round(kwh_anio, 2) if kwh_anio is not None else None,
+        "kwh_total": round(kwh_total, 2) if kwh_total is not None else None,
+        "alarma_texto": " · ".join(activas) if activas else None,
+        "alarmas_json": json.dumps(alarmas, ensure_ascii=False),
+    }
+    return pac, e_today, is_offline, diag
 
 def leer_solis():
     for intento in range(1, MAX_RETRIES + 1):
         signal.alarm(API_HARD_TIMEOUT)
         try:
-            pac, e_today, is_offline = _intento_leer_solis()
+            pac, e_today, is_offline, diag = _intento_leer_solis()
             if pac is not None:
-                return pac, e_today, is_offline
+                return pac, e_today, is_offline, diag
         except TimeoutAlarma:
             print(f"[Solis] Timeout duro ({API_HARD_TIMEOUT}s) en intento {intento}/{MAX_RETRIES}.", flush=True)
         except Exception as e:
@@ -679,7 +1085,7 @@ def leer_solis():
             signal.alarm(0)
         if intento < MAX_RETRIES:
             time.sleep(5)
-    return None, None, True
+    return None, None, True, None
 
 def recuperar_huecos_intradia(hoy_local, g_online, s_online):
     if not g_online and not s_online:
@@ -803,8 +1209,8 @@ def ejecutar_ciclo():
 
     print(f"\n[{ahora} UTC | {ahora_local.strftime('%H:%M:%S')} Local] --- Recolectando telemetria solar ---", flush=True)
 
-    g_pac, g_today, g_offline = leer_growatt()
-    s_pac, s_today, s_offline = leer_solis()
+    g_pac, g_today, g_offline, g_diag = leer_growatt()
+    s_pac, s_today, s_offline, s_diag = leer_solis()
 
     print(f"Growatt: {g_pac if g_pac is not None else 'N/D'} W | {g_today if g_today is not None else 'N/D'} kWh hoy {'(OFFLINE)' if g_offline else '(ONLINE)'}", flush=True)
     print(f"Solis:   {s_pac if s_pac is not None else 'N/D'} W | {s_today if s_today is not None else 'N/D'} kWh hoy {'(OFFLINE)' if s_offline else '(ONLINE)'}", flush=True)
@@ -839,7 +1245,7 @@ def ejecutar_ciclo():
             "total_w": total_w,
             "total_kwh_hoy": total_kwh
         }
-        db_ok = guardar_en_bd(datos)
+        db_ok = guardar_en_bd(datos, g_diag, s_diag)
 
         g_online = (g_pac is not None and not g_offline)
         s_online = (s_pac is not None and not s_offline)
@@ -858,7 +1264,7 @@ def ejecutar_ciclo():
         print("Ambos inversores fallaron al consultar sus APIs, no se guardaran datos en este ciclo.", flush=True)
 
     try:
-        evaluar_salud_y_alertas(ahora_local, g_pac, g_today, g_offline, s_pac, s_today, s_offline, db_ok, total_kwh)
+        evaluar_salud_y_alertas(ahora_local, g_pac, g_today, g_offline, s_pac, s_today, s_offline, db_ok, total_kwh, g_diag, s_diag)
     except Exception as e:
         print(f"[Monitor Alertas Error] {type(e).__name__}", flush=True)
 
@@ -872,7 +1278,8 @@ def ejecutar_ciclo():
 
 if __name__ == "__main__":
     validar_configuracion()
-    print("[PostgreSQL] Verificando tablas...", flush=True)
+    print("[PostgreSQL] Verificando tablas y esquema de diagnostico...", flush=True)
+    asegurar_esquema_diagnostico()
     print("Iniciando hilo watchdog de seguridad...", flush=True)
     hilo_wd = threading.Thread(target=vigilar_proceso, daemon=True)
     hilo_wd.start()

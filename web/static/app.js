@@ -285,6 +285,7 @@
       renderTodayPowerChart(data);
       renderAcEstimator(data.ac_estimator, data.weather);
       renderSolarForecast(data.solar_forecast);
+      renderInverterHealth(data.inverter_health);
       renderSummaryKpis(data);
       renderPowerChart(data.power_series);
       renderEnergyChart(data);
@@ -788,6 +789,117 @@
           <div class="forecast-day-money num">${fmtMoney(d.ahorro_est_mxn)}</div>
         </div>
       `).join('');
+    }
+  }
+
+  function renderInverterHealth(health) {
+    if (!health) return;
+    const grid = health.red_cfe || {};
+    const pill = $('grid-voltage-pill');
+    const warn = $('grid-voltage-warning');
+
+    if (pill) {
+      let cls = 'slate';
+      if (grid.estado === 'critico') cls = 'amber';
+      else if (grid.estado === 'alto' || grid.estado === 'bajo') cls = 'amber';
+      else if (grid.estado === 'normal') cls = 'emerald';
+      pill.className = `badge-soft num ${cls}`;
+      const fTxt = grid.frecuencia_hz ? ` · ${fmtNum(grid.frecuencia_hz, 2)} Hz` : '';
+      pill.textContent = grid.voltaje_v ? `Red CFE: ${fmtNum(grid.voltaje_v, 1)} V${fTxt}` : 'Red CFE: --';
+    }
+
+    if (warn) {
+      if (grid.estado === 'critico' || grid.estado === 'alto' || grid.estado === 'bajo') {
+        warn.classList.remove('hidden');
+        warn.innerHTML = `<span>⚡ <strong>${escapeHtml(grid.aviso)}</strong> — ${grid.estado === 'critico' ? 'Muy cerca del límite de desconexión (~264 V).' : 'Se recomienda monitorear estabilidad de CFE.'}</span>`;
+      } else {
+        warn.classList.add('hidden');
+        warn.innerHTML = '';
+      }
+    }
+
+    const renderInvBox = (key, diag, modelId, badgeId, bodyId, alarmId) => {
+      const bodyEl = $(bodyId);
+      const badgeEl = $(badgeId);
+      const modelEl = $(modelId);
+      const alarmEl = $(alarmId);
+      if (!bodyEl) return;
+
+      if (!diag) {
+        if (modelEl) modelEl.textContent = 'Esperando próximo ciclo (5 min)';
+        if (badgeEl) { badgeEl.className = 'badge-soft slate'; badgeEl.textContent = 'Sin datos'; }
+        bodyEl.innerHTML = '';
+        if (alarmEl) alarmEl.classList.add('hidden');
+        return;
+      }
+
+      if (modelEl) {
+        const fw = diag.firmware ? ` · FW ${diag.firmware}` : '';
+        modelEl.textContent = `${diag.modelo || key.toUpperCase()}${fw} · Act. ${diag.actualizado_local || ''}`;
+      }
+      if (badgeEl) {
+        badgeEl.className = `badge-soft ${diag.online ? 'emerald' : 'amber'}`;
+        badgeEl.textContent = diag.estado_texto || (diag.online ? 'En línea' : 'Offline');
+      }
+
+      const metrics = [
+        { lbl: 'Red CFE (AC)', val: diag.vac ? `${fmtNum(diag.vac, 1)} V` : '--', sub: diag.iac !== null && diag.iac !== undefined ? `${fmtNum(diag.iac, 1)} A · ${fmtNum(diag.fac || 60, 2)} Hz` : '--' },
+        { lbl: 'String Solar DC', val: diag.vpv ? `${fmtNum(diag.vpv, 1)} V` : '--', sub: diag.ipv !== null && diag.ipv !== undefined ? `${fmtNum(diag.ipv, 1)} A · ${fmtInt(diag.ppv_w || 0)} W` : '--' },
+        { lbl: 'Eficiencia DC→AC', val: diag.eficiencia_pct ? `${fmtNum(diag.eficiencia_pct, 1)}%` : '--', sub: diag.carga_pct !== null && diag.carga_pct !== undefined ? `Carga: ${fmtNum(diag.carga_pct, 0)}%` : `PF ${fmtNum(diag.pf || 1, 2)}` },
+        { lbl: 'Temperatura', val: diag.temp_c ? `${fmtNum(diag.temp_c, 1)} °C` : '--', sub: diag.temp_c >= 65 ? 'Alta' : 'Normal' },
+        key === 'growatt'
+          ? { lbl: 'Aislamiento (ISO)', val: diag.iso_kohm ? `${fmtInt(diag.iso_kohm)} kΩ` : '--', sub: diag.gfci_ma !== null && diag.gfci_ma !== undefined ? `GFCI ${fmtInt(diag.gfci_ma)} mA` : 'Seguridad DC' }
+          : { lbl: 'Mes / Año Solis', val: diag.kwh_mes !== null && diag.kwh_mes !== undefined ? `${fmtNum(diag.kwh_mes, 1)} kWh` : '--', sub: diag.kwh_anio ? `Año: ${fmtNum(diag.kwh_anio / 1000, 2)} MWh` : 'Acumulado' },
+        { lbl: 'Odómetro Equipo', val: diag.kwh_total ? (diag.kwh_total >= 1000 ? `${fmtNum(diag.kwh_total / 1000, 2)} MWh` : `${fmtNum(diag.kwh_total, 1)} kWh`) : '--', sub: key === 'growatt' && diag.bus_v ? `Bus DC: ${fmtNum(diag.bus_v, 0)} V` : 'Total fábrica' },
+      ];
+
+      bodyEl.innerHTML = metrics.map((m) => `
+        <div class="health-metric">
+          <div class="health-m-label">${escapeHtml(m.lbl)}</div>
+          <div class="health-m-val num">${escapeHtml(m.val)}</div>
+          <div class="health-m-sub num">${escapeHtml(m.sub)}</div>
+        </div>
+      `).join('');
+
+      if (alarmEl) {
+        const rec = diag.alarmas_recientes || [];
+        if (diag.alarma_texto) {
+          alarmEl.classList.remove('hidden');
+          alarmEl.innerHTML = `⚠️ <strong>Aviso activo:</strong> ${escapeHtml(diag.alarma_texto)}`;
+        } else if (rec.length > 0) {
+          const last = rec[0];
+          alarmEl.classList.remove('hidden');
+          alarmEl.innerHTML = `📋 <strong>Última alarma registrada:</strong> ${escapeHtml(last.msg)} (${escapeHtml(last.begin_local || '')})`;
+        } else {
+          alarmEl.classList.add('hidden');
+        }
+      }
+    };
+
+    renderInvBox('growatt', health.growatt, 'health-g-model', 'health-g-badge', 'health-growatt-body', 'health-g-alarm');
+    renderInvBox('solis', health.solis, 'health-s-model', 'health-s-badge', 'health-solis-body', 'health-s-alarm');
+
+    const odo = health.odometro_total || {};
+    const odoEl = $('odometer-strip');
+    if (odoEl) {
+      odoEl.innerHTML = `
+        <div class="odometer-item">
+          <div class="odometer-lbl">Odómetro Total Planta</div>
+          <div class="odometer-val num">${fmtNum(odo.total_mwh || 0, 2)} MWh</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">Solis + Growatt</div>
+          <div class="odometer-val num">${fmtInt(odo.solis_kwh || 0)} + ${fmtInt(odo.growatt_kwh || 0)} kWh</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">Ahorro Acumulado de Vida</div>
+          <div class="odometer-val num" style="color:var(--emerald-deep)">${fmtMoney(odo.ahorro_vida_mxn || 0)}</div>
+        </div>
+        <div class="odometer-item">
+          <div class="odometer-lbl">CO₂ Evitado de Vida</div>
+          <div class="odometer-val num">${fmtNum(odo.co2_vida_ton || 0, 2)} ton</div>
+        </div>
+      `;
     }
   }
 

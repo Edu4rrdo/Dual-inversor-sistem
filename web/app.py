@@ -659,6 +659,38 @@ def init_db():
                     )
                     cur.execute(
                         """
+                        CREATE TABLE IF NOT EXISTS inversor_diagnostico (
+                            inversor VARCHAR(16) PRIMARY KEY,
+                            actualizado_en TIMESTAMP NOT NULL,
+                            online BOOLEAN NOT NULL DEFAULT TRUE,
+                            estado_texto VARCHAR(64),
+                            modelo VARCHAR(64),
+                            firmware VARCHAR(64),
+                            vac DOUBLE PRECISION,
+                            iac DOUBLE PRECISION,
+                            fac DOUBLE PRECISION,
+                            vpv DOUBLE PRECISION,
+                            ipv DOUBLE PRECISION,
+                            ppv_w DOUBLE PRECISION,
+                            pac_w DOUBLE PRECISION,
+                            eficiencia_pct DOUBLE PRECISION,
+                            temp_c DOUBLE PRECISION,
+                            carga_pct DOUBLE PRECISION,
+                            pf DOUBLE PRECISION,
+                            bus_v DOUBLE PRECISION,
+                            iso_kohm DOUBLE PRECISION,
+                            gfci_ma DOUBLE PRECISION,
+                            dci_ma DOUBLE PRECISION,
+                            kwh_mes DOUBLE PRECISION,
+                            kwh_anio DOUBLE PRECISION,
+                            kwh_total DOUBLE PRECISION,
+                            alarma_texto TEXT,
+                            alarmas_json TEXT
+                        );
+                        """
+                    )
+                    cur.execute(
+                        """
                         INSERT INTO web_config (clave, valor)
                         VALUES ('tarifa_mxn_kwh', %s)
                         ON CONFLICT (clave) DO NOTHING;
@@ -1287,6 +1319,20 @@ def api_solar_dashboard(
             cur.execute(
                 """
                 SELECT
+                    inversor,
+                    TO_CHAR(actualizado_en - interval '6 hours', 'YYYY-MM-DD HH24:MI') AS actualizado_local,
+                    online, estado_texto, modelo, firmware,
+                    vac, iac, fac, vpv, ipv, ppv_w, pac_w, eficiencia_pct,
+                    temp_c, carga_pct, pf, bus_v, iso_kohm, gfci_ma, dci_ma,
+                    kwh_mes, kwh_anio, kwh_total, alarma_texto, alarmas_json
+                FROM inversor_diagnostico;
+                """
+            )
+            diag_rows = {r["inversor"]: dict(r) for r in cur.fetchall()}
+
+            cur.execute(
+                """
+                SELECT
                     DATE(timestamp - interval '6 hours') AS dia,
                     COALESCE(MAX(total_kwh_hoy), 0) AS day_total,
                     COALESCE(MAX(CASE WHEN (timestamp - interval '6 hours')::time <= %s::time THEN total_kwh_hoy ELSE 0 END), 0) AS kwh_at_time
@@ -1476,6 +1522,59 @@ def api_solar_dashboard(
         else None
     )
 
+    for inv_k in ("growatt", "solis"):
+        if inv_k in diag_rows:
+            raw_json = diag_rows[inv_k].pop("alarmas_json", None)
+            try:
+                diag_rows[inv_k]["alarmas_recientes"] = json.loads(raw_json) if raw_json else []
+            except Exception:
+                diag_rows[inv_k]["alarmas_recientes"] = []
+
+    g_d = diag_rows.get("growatt")
+    s_d = diag_rows.get("solis")
+    vacs = [float(x["vac"]) for x in (g_d, s_d) if x and x.get("vac") is not None and float(x["vac"]) > 0]
+    facs = [float(x["fac"]) for x in (g_d, s_d) if x and x.get("fac") is not None and float(x["fac"]) > 0]
+    vac_red = round(max(vacs), 1) if vacs else None
+    fac_red = round(sum(facs) / len(facs), 2) if facs else None
+    if vac_red is None:
+        estado_red = "sin_datos"
+        aviso_red = "Sin lectura reciente de red CFE"
+    elif vac_red >= 260.0:
+        estado_red = "critico"
+        aviso_red = f"Voltaje CFE muy alto ({vac_red} V · límite ~264 V)"
+    elif vac_red >= 254.0:
+        estado_red = "alto"
+        aviso_red = f"Voltaje CFE elevado ({vac_red} V · vigilar)"
+    elif vac_red < 205.0:
+        estado_red = "bajo"
+        aviso_red = f"Voltaje CFE bajo ({vac_red} V)"
+    else:
+        estado_red = "normal"
+        aviso_red = f"Red CFE estable ({vac_red} V)"
+
+    odo_g = round(float(g_d["kwh_total"]), 1) if g_d and g_d.get("kwh_total") is not None else 0.0
+    odo_s = round(float(s_d["kwh_total"]), 1) if s_d and s_d.get("kwh_total") is not None else 0.0
+    odo_total = round(odo_g + odo_s, 1)
+
+    inverter_health = {
+        "growatt": g_d,
+        "solis": s_d,
+        "red_cfe": {
+            "voltaje_v": vac_red,
+            "frecuencia_hz": fac_red,
+            "estado": estado_red,
+            "aviso": aviso_red,
+        },
+        "odometro_total": {
+            "growatt_kwh": odo_g,
+            "solis_kwh": odo_s,
+            "total_kwh": odo_total,
+            "total_mwh": round(odo_total / 1000.0, 2),
+            "ahorro_vida_mxn": round(odo_total * tarifa, 2),
+            "co2_vida_ton": round((odo_total * CO2_KG_PER_KWH) / 1000.0, 2),
+        },
+    }
+
     return {
         "range": {
             "start": start_d.isoformat(),
@@ -1499,6 +1598,7 @@ def api_solar_dashboard(
         },
         "weather": clima_public,
         "solar_forecast": solar_forecast,
+        "inverter_health": inverter_health,
         "ac_estimator": ac_est,
         "live": live_data,
         "summary": {
